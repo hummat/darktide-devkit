@@ -83,6 +83,15 @@ game_running() {
 	pgrep -f 'Darktide\.exe' >/dev/null
 }
 
+# Newest game process. Under Proton only the game itself has a Windows command line that runs
+# <drive>:\...\Darktide.exe. Neither comm nor a loose argv match works: Wine renames the game's main
+# thread to "main" seconds after start, steam.exe names the exe by its Linux path
+# (.../binaries/Darktide.exe), and Steam's reaper, outside the game's cgroup, carries the launch
+# options in argv.
+game_pid() {
+	pgrep -nf '^[A-Za-z]:\\.*\\Darktide\.exe( |$)'
+}
+
 newest_log() {
 	find "$LOG_DIR" -maxdepth 1 -type f -name 'console-*.log' -printf '%T@ %p\n' 2>/dev/null \
 		| sort -rn | awk 'NR == 1 { sub(/^[^ ]+ /, ""); print }'
@@ -161,17 +170,15 @@ steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS
 
 if [[ -n "$on_start" ]]; then
-	game_pid=""
-	# Match the process name, not argv: Steam's reaper carries the launch options (which can name
-	# binaries\Darktide.exe) and lives outside the game's cgroup. Wine sets comm to the exe name.
-	until game_pid="$(pgrep -nx 'Darktide.exe')"; do
+	pid=""
+	until pid="$(game_pid)"; do
 		if ((SECONDS - launch_t >= 300)); then
 			echo "No Darktide.exe process within 300 s; did the game start?" >&2
 			exit 1
 		fi
 		sleep 1
 	done
-	if ! AUTOPILOT_GAME_PID="$game_pid" bash -c "$on_start"; then
+	if ! AUTOPILOT_GAME_PID="$pid" bash -c "$on_start"; then
 		echo "--on-start command failed; killing the game." >&2
 		pkill -KILL -f 'Darktide\.exe' || true
 		exit 1
