@@ -330,7 +330,9 @@ Managers = {
 	},
 	event = { trigger = function(_, name) events[#events + 1] = name end },
 	player = {
-		local_player = function() return { player_unit = player_unit } end,
+		local_player = function()
+			return { player_unit = player_unit, profile = function() return { current_level = 12 } end }
+		end,
 		players = function()
 			local players = { {
 				player_unit = player_unit,
@@ -695,7 +697,8 @@ run(1)
 check(has_echo("autopilot: mission materials plasteel=2 diamantine=1"), "mission materials not reported")
 
 -- stop_at=hub: the main menu continue boots the hub; there the run waits for the journey data,
--- reports the facilities, buys, opens the credits vendor for HUB_VIEW_SHOWN_S and quits.
+-- reports the facilities, buys, opens the credits vendor for HUB_VIEW_SHOWN_S, then every other
+-- unlocked facility for HUB_FACILITY_SHOWN_S, and quits.
 load("stop_at=hub\nbuy_offer=credits\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
@@ -708,7 +711,7 @@ check(table.concat(mechanism_calls, ",") == "boot,change_mechanism hub,trigger_e
 for _, state in ipairs({ "StateLoading", "StateGameplay", "GameplayStateInit", "GameplayStateRun" }) do
 	mod.on_game_state_changed("enter", state)
 end
-views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+views.main_menu_view, game_mode_name, player_unit, menu_view = false, "hub", {}, nil
 run(1)
 check(has_echo("autopilot: hub reached") and quits == 0, "hub not reached")
 run(5)
@@ -727,10 +730,11 @@ for i = 2, #facility_echoes do
 end
 check(table.concat(block_queries, ",") == "hub_facility:armoury,hub_facility:omnissiah,hub_facility:requisitorium,"
 	.. "hub_facility:commissary", "block reasons not asked as the view interaction does")
-run(3)
+run(4)
 local hub_bought = echo_index("autopilot: bought offer 1 of 1 price=300 credits; items=1")
 local hub_balance = echo_index("autopilot: wallet credits=700 marks=50 plasteel=7 diamantine=?")
 check(hub_bought and hub_balance and hub_bought < hub_balance and #purchases == 1, "hub purchase not reported")
+check(has_echo("autopilot: operative level=12 gear=2"), "hub level not read from the local player")
 check(#opened == 1 and opened[1].name == "credits_vendor_background_view" and opened[1].context.hub_interaction == true,
 	"vendor not opened like the hub interaction")
 run(1)
@@ -739,6 +743,20 @@ run(4)
 check(#closed == 0 and quits == 0, "vendor closed early")
 run(1)
 check(#closed == 1 and closed[1] == "credits_vendor_background_view", "vendor not closed")
+-- crafting_view is blocked; contracts and cosmetics open in turn, each for 3 s.
+for _, view_name in ipairs({ "contracts_background_view", "cosmetics_vendor_background_view" }) do
+	local opened_before = #opened
+	run(1)
+	check(#opened == opened_before + 1 and opened[#opened].name == view_name
+		and opened[#opened].context.hub_interaction == true, view_name .. " not opened")
+	run(1)
+	check(has_echo("autopilot: hub view " .. view_name .. " opened"), view_name .. " open not reported")
+	run(2)
+	check(closed[#closed] ~= view_name, view_name .. " closed early")
+	run(1)
+	check(closed[#closed] == view_name, view_name .. " not closed")
+end
+check(#opened == 3 and quits == 0, "a blocked facility was opened, or quit early")
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "hub checks did not quit")
 
@@ -754,7 +772,7 @@ run(29)
 check(not has_echo("hub journey data missing"), "journey data given up before 30 s")
 run(1)
 check(has_echo("autopilot: hub journey data missing") and #block_queries == 0, "missing journey data not reported")
-run(1)
+run(2)
 check(#opened == 1 and #purchases == 0 and quits == 0, "vendor not opened, or bought without buy_offer")
 run(10)
 check(has_echo("autopilot: hub view credits_vendor_background_view failed (not active after 10 s)"),
@@ -763,19 +781,28 @@ run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: hub journey data missing)"),
 	"hub run did not fail with the first failure")
 
--- A vendor view that never opens fails the run; blocked facilities alone do not.
+-- A vendor view that never opens fails the run; blocked facilities and other facility views that
+-- do not open are only reported.
 load("stop_at=hub\nafter_end=main_menu\ntimeout_s=1000")
-vendor_activates, journey_ready, blocked = false, true, { armoury = "loc_narrative_unknown_lock_reason" }
+vendor_activates, journey_ready, blocked = false, true, { omnissiah = "loc_narrative_unknown_lock_reason" }
 views.main_menu_view = true
 run(6)
 views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
-run(3)
+run(4)
 check(#opened == 1 and quits == 0, "vendor not opened")
 run(9)
 check(not has_echo("hub view credits_vendor_background_view failed"), "vendor given up before 10 s")
 run(1)
 check(has_echo("autopilot: hub view credits_vendor_background_view failed (not active after 10 s)") and quits == 0,
 	"vendor failure not reported")
+run(1)
+check(#opened == 2 and opened[2].name == "contracts_background_view", "next unlocked facility not opened")
+run(10)
+check(has_echo("autopilot: hub view contracts_background_view failed (not active after 10 s)") and quits == 0,
+	"facility view failure not reported")
+run(11)
+check(#opened == 3 and has_echo("autopilot: hub view cosmetics_vendor_background_view failed (not active after 10 s)")
+	and quits == 0, "last facility view not tried")
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: hub view credits_vendor_background_view (not active "
 	.. "after 10 s))") and count(leaves, "exit_to_main_menu") == 0, "vendor failure did not fail the run")
@@ -784,10 +811,12 @@ check(quits == 1 and has_echo("autopilot: quitting (failed: hub view credits_ven
 load("stop_at=hub\nbuy_offer=credits\ntimeout_s=1000")
 offers = { credits_offer("active", 5000) }
 journey_ready = true
+blocked = { omnissiah = "loc_narrative_unknown_lock_reason", requisitorium = "loc_narrative_unknown_lock_reason",
+	commissary = "loc_narrative_unknown_lock_reason" }
 views.main_menu_view = true
 run(6)
 views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
-run(4)
+run(5)
 check(has_echo("autopilot: purchase failed (no affordable active offer of 1)") and #opened == 1 and quits == 0,
 	"failed hub purchase not reported, or the vendor skipped")
 run(7)

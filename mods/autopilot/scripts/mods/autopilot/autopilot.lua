@@ -29,8 +29,9 @@ local HUB_FACILITY_UNLOCKS = { credits_vendor_background_view = "credits_vendor"
 	contracts_background_view = "contracts", cosmetics_vendor_background_view = "cosmetics_vendor" }
 local HUB_VENDOR_VIEW = "credits_vendor_background_view"
 local HUB_JOURNEY_WAIT_S = 30 -- for the journey data once the player stands in the hub
-local HUB_VIEW_WAIT_S = 10 -- for the vendor view to become active
-local HUB_VIEW_SHOWN_S = 5 -- the vendor view stays open this long
+local HUB_VIEW_WAIT_S = 10 -- for a facility view to become active
+local HUB_VIEW_SHOWN_S = 5 -- the credits vendor view stays open this long
+local HUB_FACILITY_SHOWN_S = 3 -- every other unlocked facility view stays open this long
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
 }
@@ -93,10 +94,12 @@ local _flow_end_logged
 local _hub_phase
 local _hub_booted
 local _hub_reached_t
--- stop_at=hub checks once the hub is reached: "journey", "wallet", "open", "shown", "done"
+-- stop_at=hub checks once the hub is reached: "journey", "wallet", "next_view", "open", "shown"
 local _hub_step
 local _hub_step_t
 local _hub_failure -- the first failed hub check, the run's quit reason after "failed: "
+local _hub_views -- views the hub checks open in turn, the credits vendor first
+local _hub_view_index -- position in _hub_views of the view being opened or shown
 local _materials_collected -- run_through: the level's material pickups were collected
 
 local function _log(message)
@@ -334,7 +337,11 @@ local function _state_report_done()
 	else
 		_log("wallet unavailable (" .. (report.wallet_error or "timeout") .. ")")
 	end
-	local profile = _selected_profile()
+	-- Outside the main menu (the hub), the local player's profile as the hub's view interaction
+	-- reads it (view_interaction.lua:78-83; PlayerManager.local_player player_manager.lua:490,
+	-- HumanPlayer.profile human_player.lua:127).
+	local local_player = Managers.player:local_player(1)
+	local profile = _selected_profile() or (local_player and local_player:profile())
 	_log(string.format("operative level=%s gear=%s", tostring(profile and profile.current_level or "?"),
 		tostring(report.gear or "?")))
 	return true
@@ -876,10 +883,20 @@ local function _hook_main_menu()
 	end)
 end
 
+-- A facility view that did not open is reported; only the credits vendor fails the run.
+local function _hub_view_failed(view_name, reason)
+	_log(string.format("hub view %s failed (%s)", view_name, reason))
+	if view_name == HUB_VENDOR_VIEW then
+		_hub_failure = _hub_failure or string.format("hub view %s (%s)", view_name, reason)
+	end
+	_hub_step = "next_view"
+end
+
 local function _run_hub()
 	if _hub_phase == "launching" then
 		if _game_mode_name() == "hub" and _local_player_unit() then
 			_hub_phase, _hub_reached_t, _hub_step = "in_hub", _clock, "journey"
+			_hub_views, _hub_view_index = { HUB_VENDOR_VIEW }, 0
 			_log("hub reached")
 		end
 		return
@@ -892,6 +909,7 @@ local function _run_hub()
 		-- asks it for each facility (view_interaction.lua:97-104).
 		if mission_board:has_cached_progression_data() then
 			local PlayerProgressionUnlocks = require("scripts/settings/player/player_progression_unlocks")
+			_hub_views = { HUB_VENDOR_VIEW }
 			for _, view_name in ipairs(HUB_FACILITIES) do
 				local block_reason = mission_board:get_block_reason("hub_facility",
 					PlayerProgressionUnlocks[HUB_FACILITY_UNLOCKS[view_name]])
@@ -899,6 +917,9 @@ local function _run_hub()
 					_log(string.format("hub facility %s blocked (%s)", view_name, block_reason))
 				else
 					_log(string.format("hub facility %s unlocked", view_name))
+					if view_name ~= HUB_VENDOR_VIEW then
+						_hub_views[#_hub_views + 1] = view_name
+					end
 				end
 			end
 		elseif _clock - _hub_reached_t < HUB_JOURNEY_WAIT_S then
@@ -923,32 +944,37 @@ local function _run_hub()
 			_hub_failure = _hub_failure or ("purchase failed (" .. _purchase.reason .. ")")
 		end
 
-		-- Opens the vendor as ViewInteraction._start does without its first-visit video
-		-- (view_interaction.lua:133-153; UIManager.open_view ui_manager.lua:591-621 returns false
-		-- when the view is unavailable or fails its validation).
-		_hub_step, _hub_step_t = "open", _clock
-		if not Managers.ui:open_view(HUB_VENDOR_VIEW, nil, nil, nil, nil, { hub_interaction = true }) then
-			_log(string.format("hub view %s failed (open_view refused)", HUB_VENDOR_VIEW))
-			_hub_failure = _hub_failure or string.format("hub view %s (open_view refused)", HUB_VENDOR_VIEW)
-			_hub_step = "done"
-		end
+		_hub_step = "next_view"
 		return
+	elseif _hub_step == "next_view" then
+		-- Opens each view as ViewInteraction._start does without its first-visit video
+		-- (view_interaction.lua:133-153; UIManager.open_view ui_manager.lua:591-621 returns false
+		-- when the view is unavailable or fails its validation): the credits vendor, then every
+		-- other facility reported unlocked.
+		_hub_view_index = _hub_view_index + 1
+		local view_name = _hub_views[_hub_view_index]
+		if view_name then
+			_hub_step, _hub_step_t = "open", _clock
+			if not Managers.ui:open_view(view_name, nil, nil, nil, nil, { hub_interaction = true }) then
+				_hub_view_failed(view_name, "open_view refused")
+			end
+			return
+		end
 	elseif _hub_step == "open" then
 		-- UIManager.view_active (ui_manager.lua:651-653).
-		if _view_active(HUB_VENDOR_VIEW) then
-			_log(string.format("hub view %s opened", HUB_VENDOR_VIEW))
+		local view_name = _hub_views[_hub_view_index]
+		if _view_active(view_name) then
+			_log(string.format("hub view %s opened", view_name))
 			_hub_step, _hub_step_t = "shown", _clock
 		elseif _clock - _hub_step_t >= HUB_VIEW_WAIT_S then
-			_log(string.format("hub view %s failed (not active after %d s)", HUB_VENDOR_VIEW, HUB_VIEW_WAIT_S))
-			_hub_failure = _hub_failure or string.format("hub view %s (not active after %d s)", HUB_VENDOR_VIEW,
-				HUB_VIEW_WAIT_S)
-			_hub_step = "done"
+			_hub_view_failed(view_name, string.format("not active after %d s", HUB_VIEW_WAIT_S))
 		end
 		return
 	elseif _hub_step == "shown" then
-		if _clock - _hub_step_t >= HUB_VIEW_SHOWN_S then
-			Managers.ui:close_view(HUB_VENDOR_VIEW) -- ui_manager.lua:643-645
-			_hub_step = "done"
+		local view_name = _hub_views[_hub_view_index]
+		if _clock - _hub_step_t >= (view_name == HUB_VENDOR_VIEW and HUB_VIEW_SHOWN_S or HUB_FACILITY_SHOWN_S) then
+			Managers.ui:close_view(view_name) -- ui_manager.lua:643-645
+			_hub_step = "next_view"
 		end
 		return
 	end
