@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Unattended Darktide run: writes a plan for the autopilot mod (mods/autopilot), launches the game
+# through Steam, waits for it to quit, then summarizes the new console log.
+set -euo pipefail
+
+usage() {
+	cat <<'EOF'
+Usage: tools/autopilot.sh [options]
+
+  --timeout S            quit the game S seconds after the mod loads, whatever it is doing (default 1200)
+  --stop-at X            main_menu: quit once the main menu has settled; mission: start the SoloPlay
+                         mission from the main menu (default mission)
+  --duration S           seconds in the mission, after it settles, before the mission end action (default 600)
+  --mission-end X        quit: quit the game; complete: win the mission (default quit)
+  --after-end X          once the mission has ended, quit: quit the game; main_menu: exit to the
+                         main menu, then quit (default quit)
+  --invulnerable         make the local player invulnerable once the mission has settled
+  --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
+  --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
+                         (default: the installed order)
+  --pre-launch CMD       run bash -c CMD right before launching; nonzero aborts the launch
+  --on-start CMD         run bash -c CMD once Darktide.exe runs, with its pid in AUTOPILOT_GAME_PID;
+                         nonzero kills the game
+
+Mission and difficulty come from the current SoloPlay settings. The load order must list
+autopilot. The last output line is AUTOPILOT_LOG=<console log>. Exit status 0 when the game quit
+on its own for a reason other than the timeout.
+EOF
+}
+
+GAME_DIR="${DARKTIDE_DIR:-$HOME/.local/share/Steam/steamapps/common/Warhammer 40,000 DARKTIDE}"
+LOG_DIR="${DARKTIDE_LOG_DIR:-$HOME/.local/share/Steam/steamapps/compatdata/1361210/pfx/drive_c/users/steamuser/AppData/Roaming/Fatshark/Darktide/console_logs}"
+PLAN_FILE="$GAME_DIR/binaries/devkit_autopilot.txt"
+LOAD_ORDER_FILE="$GAME_DIR/mods/mod_load_order.txt"
+MOD_LINK="$GAME_DIR/mods/autopilot"
+MOD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/mods/autopilot"
+
+timeout=1200
+stop_at=mission
+duration=600
+mission_end=quit
+after_end=quit
+invulnerable=false
+extra_keys=()
+mods=""
+pre_launch=""
+on_start=""
+
+die() {
+	echo "$1" >&2
+	exit 2
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--timeout) timeout="$2"; shift 2 ;;
+	--stop-at) stop_at="$2"; shift 2 ;;
+	--duration) duration="$2"; shift 2 ;;
+	--mission-end) mission_end="$2"; shift 2 ;;
+	--after-end) after_end="$2"; shift 2 ;;
+	--invulnerable) invulnerable=true; shift ;;
+	--set) extra_keys+=("$2"); shift 2 ;;
+	--mods) mods="$2"; shift 2 ;;
+	--pre-launch) pre_launch="$2"; shift 2 ;;
+	--on-start) on_start="$2"; shift 2 ;;
+	-h | --help) usage; exit 0 ;;
+	*) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
+	esac
+done
+
+[[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout takes whole seconds"
+[[ "$duration" =~ ^[0-9]+$ ]] || die "--duration takes whole seconds"
+[[ "$stop_at" == main_menu || "$stop_at" == mission ]] || die "--stop-at takes main_menu or mission"
+[[ "$mission_end" == quit || "$mission_end" == complete ]] || die "--mission-end takes quit or complete"
+[[ "$after_end" == quit || "$after_end" == main_menu ]] || die "--after-end takes quit or main_menu"
+for entry in "${extra_keys[@]}"; do
+	# The mod reads one key=value per line with keys of letters, digits and underscores.
+	[[ "$entry" == *=* && "${entry%%=*}" =~ ^[A-Za-z0-9_]+$ && "$entry" != *$'\n'* ]] \
+		|| die "--set takes KEY=VALUE with a key of letters, digits and _ and no newline: '$entry'"
+done
+
+game_running() {
+	pgrep -f 'Darktide\.exe' >/dev/null
+}
+
+newest_log() {
+	find "$LOG_DIR" -maxdepth 1 -type f -name 'console-*.log' -printf '%T@ %p\n' 2>/dev/null \
+		| sort -rn | awk 'NR == 1 { sub(/^[^ ]+ /, ""); print }'
+}
+
+user_mods() {
+	awk '!/^[[:space:]]*(--|$)/ { print $1 }' "$1"
+}
+
+if game_running; then
+	echo "Darktide is already running; quit it first." >&2
+	exit 1
+fi
+
+[[ -f "$LOAD_ORDER_FILE" ]] || { echo "$LOAD_ORDER_FILE not found" >&2; exit 1; }
+if [[ -n "$mods" ]]; then
+	[[ ",$mods," == *,autopilot,* ]] || die "--mods must list autopilot"
+elif ! awk '!/^[[:space:]]*(--|$)/ && $1 == "autopilot" { found = 1 } END { exit !found }' "$LOAD_ORDER_FILE"; then
+	echo "$LOAD_ORDER_FILE does not list autopilot; add it or pass --mods" >&2
+	exit 1
+fi
+
+if [[ ! -e "$MOD_LINK" && ! -L "$MOD_LINK" ]]; then
+	ln -s "$MOD_DIR" "$MOD_LINK"
+	echo "Linked $MOD_LINK -> $MOD_DIR"
+elif [[ ! -L "$MOD_LINK" || "$(readlink -f "$MOD_LINK")" != "$(readlink -f "$MOD_DIR")" ]]; then
+	echo "$MOD_LINK exists and is not a link to $MOD_DIR; remove it first" >&2
+	exit 1
+fi
+
+load_order_backup=""
+log=""
+cleanup() {
+	rm -f "$PLAN_FILE"
+	if [[ -n "$load_order_backup" ]]; then
+		cp "$load_order_backup" "$LOAD_ORDER_FILE"
+		rm -f "$load_order_backup"
+	fi
+	if [[ -n "$log" ]]; then
+		echo "AUTOPILOT_LOG=$log"
+	fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+if [[ -n "$mods" ]]; then
+	load_order_backup="$(mktemp)"
+	cp "$LOAD_ORDER_FILE" "$load_order_backup"
+	# Comments and blank lines stay; the user-mod lines become the --mods list.
+	{
+		awk '/^[[:space:]]*(--|$)/' "$load_order_backup"
+		tr ',' '\n' <<<"$mods"
+	} >"$LOAD_ORDER_FILE"
+fi
+echo "Mod load order: dmf, $(user_mods "$LOAD_ORDER_FILE" | paste -sd, - | sed 's/,/, /g')"
+
+{
+	printf 'timeout_s=%s\nstop_at=%s\nduration_s=%s\nmission_end=%s\nafter_end=%s\ninvulnerable=%s\n' \
+		"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
+	for entry in "${extra_keys[@]}"; do
+		printf '%s\n' "$entry"
+	done
+} >"$PLAN_FILE"
+
+if [[ -n "$pre_launch" ]] && ! bash -c "$pre_launch"; then
+	echo "--pre-launch command failed; not launching." >&2
+	exit 1
+fi
+
+previous_log="$(newest_log)"
+echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
+	"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable${extra_keys[*]:+ ${extra_keys[*]}})"
+steam -applaunch 1361210 >/dev/null 2>&1 &
+launch_t=$SECONDS
+
+if [[ -n "$on_start" ]]; then
+	game_pid=""
+	# Match the process name, not argv: Steam's reaper carries the launch options (which can name
+	# binaries\Darktide.exe) and lives outside the game's cgroup. Wine sets comm to the exe name.
+	until game_pid="$(pgrep -nx 'Darktide.exe')"; do
+		if ((SECONDS - launch_t >= 300)); then
+			echo "No Darktide.exe process within 300 s; did the game start?" >&2
+			exit 1
+		fi
+		sleep 1
+	done
+	if ! AUTOPILOT_GAME_PID="$game_pid" bash -c "$on_start"; then
+		echo "--on-start command failed; killing the game." >&2
+		pkill -KILL -f 'Darktide\.exe' || true
+		exit 1
+	fi
+fi
+
+until [[ "$(newest_log)" != "$previous_log" ]]; do
+	if ((SECONDS - launch_t >= 300)); then
+		echo "No new console log within 300 s; did the game start?" >&2
+		exit 1
+	fi
+	sleep 5
+done
+log="$(newest_log)"
+echo "Console log: $log"
+
+# The mod quits the game at its own timeout; allow 300 s on top for boot and shutdown.
+killed=false
+until ! game_running; do
+	if ((SECONDS - launch_t >= timeout + 300)); then
+		echo "Game still running after $((timeout + 300)) s; killing it." >&2
+		pkill -f 'Darktide\.exe' || true
+		killed=true
+		break
+	fi
+	sleep 10
+done
+
+echo
+echo "=== Autopilot lines ==="
+awk '/autopilot: / { sub(/^.*\]\[ECHO\] /, substr($0, 1, 12) " "); print }' "$log"
+echo
+echo "=== Cold-boot checks (rehook active | [ERROR] | lua error | CRASH) ==="
+grep -E 'rehook active|\[ERROR\]|lua error|CRASH' "$log" || echo "(none)"
+grep -q '^\[Log end\]' "$log" && echo "[Log end] present" || echo "[Log end] MISSING"
+
+reason="$(sed -n 's/^.*\[MOD\]\[autopilot\]\[ECHO\] autopilot: quitting (\([^)]*\)).*$/\1/p' "$log" | tail -n 1)"
+echo
+echo "Quit reason: ${reason:-none}"
+if [[ "$killed" == true || -z "$reason" || "$reason" == timeout ]]; then
+	exit 1
+fi

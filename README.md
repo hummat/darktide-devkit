@@ -4,7 +4,8 @@ Tools that read data out of Warhammer 40,000: Darktide for
 [BetterBots](https://github.com/hummat/BetterBots) and
 [Hadron's Blessing](https://github.com/hummat/hadrons-blessing): four Darktide Mod Framework
 (DMF) dump mods and a reader for the item catalog the game caches on disk. Each tool writes raw
-JSON; the consuming repo turns it into the data it commits.
+JSON; the consuming repo turns it into the data it commits. A fifth mod, `autopilot`, and its
+runner `tools/autopilot.sh` play the game unattended for BetterBots and FullSolo test runs.
 
 ## Tools
 
@@ -15,6 +16,8 @@ JSON; the consuming repo turns it into the data it commits.
 | `mods/curio_dump` | Unique curio items from the cached item catalog with localized names. Commands `/curio_dump`, `/curio_diag`. | `<Darktide>/binaries/curio_dump_output.json`, `curio_dump_diag.txt` | Hadron's Blessing: curio label coverage; BetterBots: curio item ids in bot profiles |
 | `mods/weapon_dump` | Unique weapon template ids and display names from the cached item catalog. Commands `/weapon_dump`, `/weapon_diag`. | `<Darktide>/binaries/weapon_dump_output.json`, `weapon_dump_diag.txt` | Hadron's Blessing: weapon name mapping |
 | `tools/item_catalog.py` | The backend item catalog from Darktide's `http_cache.db` (no game running needed). | JSON at `--out`, or stdout | Hadron's Blessing: `npm run item-traits:build`; BetterBots: `make profile-authoring-reference` |
+| `mods/autopilot` | Nothing. Reads a plan file at load, then continues past the title screen, starts the SoloPlay mission, ends it and quits. Inert without a plan. | `autopilot: ...` lines in the console log | BetterBots, FullSolo: through `tools/autopilot.sh` |
+| `tools/autopilot.sh` | Runs Darktide once with an autopilot plan (see [Run the game unattended](#run-the-game-unattended)). | Summary on stdout, last line `AUTOPILOT_LOG=<console log>` | BetterBots `scripts/autopilot.sh`, FullSolo |
 
 Each mod's README documents its output fields. `build_dump`, `curio_dump` and `weapon_dump` also
 need the MasterItems Community Patch.
@@ -31,7 +34,8 @@ ln -s "$HOME/git/darktide-devkit/mods/loc_dump" "$DARKTIDE/mods/loc_dump"
 
 Then add the mod name on its own line to `<Darktide>/mods/mod_load_order.txt`, for example
 `loc_dump`. On Windows, copy the directory to `<Darktide>\mods\<name>` instead. Remove the line
-again when done; the mods only read game state, but there is no reason to load them during play.
+again when done; the dump mods only read game state, but there is no reason to load them during
+play.
 
 ## Export the item catalog
 
@@ -46,7 +50,44 @@ python3 tools/item_catalog.py export --out item-catalog.json
 The output is `{"catalog_version", "source_url", "items"}`, taken from the newest cached
 `resources` row whose url contains `/items/versions/`. The command fails when no such row exists.
 
+## Run the game unattended
+
+`tools/autopilot.sh` writes `binaries/devkit_autopilot.txt` into the game directory, launches
+Darktide through Steam (`steam -applaunch 1361210`), waits for it to quit and prints the
+`autopilot:` lines and cold-boot errors from the new console log. The mod deletes the plan as
+soon as it reads it, so the next manual launch plays normally. The runner refuses to start while
+Darktide runs, links `mods/autopilot` into the game on first use, and needs `autopilot` in the load
+order (installed, or through `--mods`). Mission and difficulty come from the SoloPlay settings.
+
+```sh
+tools/autopilot.sh --stop-at main_menu --timeout 300
+tools/autopilot.sh --duration 120 --mission-end complete --after-end main_menu
+tools/autopilot.sh --mods autopilot,SoloPlay --set scenarios=a,b
+```
+
+| Option | Plan key | Default | Effect |
+| --- | --- | --- | --- |
+| `--timeout S` | `timeout_s` | 1200 | Quit S seconds after the mod loads, whatever the game is doing. The runner kills the game 300 s later. |
+| `--stop-at main_menu\|mission` | `stop_at` | `mission` | `main_menu` quits once the main menu has settled and never starts a mission. |
+| `--duration S` | `duration_s` | 600 | Seconds in the mission, counted from 20 s after the player spawns, before the mission end action. |
+| `--mission-end quit\|complete` | `mission_end` | `quit` | `complete` wins the mission through the game mode instead of quitting. |
+| `--after-end quit\|main_menu` | `after_end` | `quit` | `main_menu` exits to the main menu after the end-of-round screen, then quits. |
+| `--invulnerable` | `invulnerable` | `false` | Makes the local player invulnerable once the mission has settled. |
+| `--set KEY=VALUE` | any | | Extra keys for other mods, read with `get_mod("autopilot").plan_value(KEY)`. |
+
+`--mods a,b,c` replaces the user-mod lines of `mods/mod_load_order.txt` for one run and restores
+the file byte for byte afterwards. `--pre-launch CMD` runs `bash -c CMD` right before the launch
+and aborts on failure. `--on-start CMD` runs once a `Darktide.exe` process exists, with its pid in
+`AUTOPILOT_GAME_PID`, and kills the game if CMD fails. The runner exits 0 when the game quit on its
+own for a reason other than the timeout. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game
+and console-log directories.
+
+Other mods can read the run state through `get_mod("autopilot")`: `is_active()`,
+`plan_value(key)` and `mission_elapsed_s()` (seconds since the mission settled, nil outside a
+mission).
+
 ## Development
 
-`make check` byte-compiles every mod file with `luajit -bl`, runs luacheck from a sibling
-BetterBots checkout (`../BetterBots/bin/luacheck`), and runs the Python tests.
+`make check` byte-compiles every mod and test Lua file with `luajit -bl`, runs luacheck from a
+sibling BetterBots checkout (`../BetterBots/bin/luacheck`), parses `tools/autopilot.sh` with
+`bash -n`, and runs `tests/autopilot.lua` and the Python tests.
