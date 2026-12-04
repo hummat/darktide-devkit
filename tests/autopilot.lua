@@ -1,8 +1,8 @@
 -- Run from the repository root: luajit tests/autopilot.lua.
 -- Mocks only the engine, manager and DMF members the mod calls; each was checked against the
 -- decompiled game source (UIManager.view_active/view_instance ui_manager.lua:651,679,
--- StateTitle.state state_title.lua:121, GameModeManager.complete_game_mode/end_conditions_met
--- game_mode_manager.lua:425,437, MultiplayerSessionManager.leave/boot_singleplayer_session
+-- StateTitle.state state_title.lua:121, GameModeManager.complete_game_mode/end_conditions_met/
+-- end_conditions_met_outcome game_mode_manager.lua:425,437,441, MultiplayerSessionManager.leave/boot_singleplayer_session
 -- multiplayer_session_manager.lua:98,136, PlayerManager.players player_manager.lua:419,
 -- HumanPlayer.is_human_controlled/unit_is_alive human_player.lua:94,188,
 -- PlayerUnitHealthExtension.set_unkillable/set_invulnerable player_unit_health_extension.lua:381,385,
@@ -13,14 +13,15 @@
 -- synchronizer_extension/stage/stage_count/stage_done mission_objective_base.lua:434,438,717,426,478,486,196,
 -- StateMainMenu._continue/_waiting_for_synchronizations state_main_menu.lua:497,282,
 -- MechanismManager.change_mechanism/wanted_transition/trigger_event mechanism_manager.lua:239,277,307,
--- PlayerUnitLocomotionExtension.get_parent_unit player_unit_locomotion_extension.lua:1090,
+-- UnitDataExtension.read_component("disabled_character_state") minion_target_selection.lua:41,
+-- HEALTH_ALIVE global_tables.lua:6, Unit.world_position for live positions,
 -- Attack.execute attack.lua:45 (called as in player_manager_testify.lua:172-181),
 -- MainMenuView._character_list_widgets/_selected_character_list_index/_on_character_widget_selected
 -- main_menu_view.lua:893-983,495, AccountService.set_selected_character_id account_service.lua:218,
 -- StoreService.combined_wallets/get_credits_store/purchase_item store_service.lua:366,229,288,
 -- wallets:by_type store_service.lua:339-364, GearService.fetch_gear gear_service.lua:57)
 -- and DMF (DMFMod.hook/hook_require dmf hooks.lua:438,455).
--- luacheck: globals CLASS package
+-- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
 local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
@@ -32,7 +33,8 @@ end
 local files, echoes, quits, events, leaves, views
 local title_state, game_mode_name, player_unit, completions, solo_play_starts, solo_play_loaded
 local end_conditions, unkillable, teleports, path_total, objective_system, mechanism_calls
-local holder, kills, menu_view, selections, writes, selection_promise
+local kills, menu_view, selections, writes, selection_promise
+local bots, protected, bot_teleports, disabled_state, outcome
 local wallet_amounts, wallet_error, offers, purchases, purchase_promise
 
 -- A promise that already resolved (ok) or was rejected: callbacks run at once, as the game's
@@ -74,6 +76,25 @@ local function new_menu_view(selected)
 			self._selected_character_list_index = index
 		end,
 	}
+end
+
+-- A bot player whose unit stands at the origin until teleported.
+local function new_bot()
+	return {
+		player_unit = { x = 0, y = 0, z = 0 },
+		bot = true,
+		is_human_controlled = function() return false end,
+		unit_is_alive = function() return true end,
+	}
+end
+
+-- Bot teleports that went to the given position.
+local function teleports_to(position)
+	local n = 0
+	for _, target in ipairs(bot_teleports) do
+		if target == position then n = n + 1 end
+	end
+	return n
 end
 
 local function has_echo(text)
@@ -158,14 +179,27 @@ Unit = {
 	alive = function(unit) return unit ~= nil end,
 	world_position = function(unit) return unit end,
 }
+Vector3 = { distance_squared = function(a, b)
+	return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
+end }
+Vector3Box = function(position)
+	local x, y, z = position.x, position.y, position.z
+	return { unbox = function() return { x = x, y = y, z = z } end }
+end
 ScriptUnit = {
-	has_extension = function(_, system)
+	has_extension = function(unit, system)
 		if system == "unit_data_system" then
 			return { breed = function() return {} end }
 		end
-		return { set_invulnerable = function() end, set_unkillable = function(_, value) unkillable = value end }
+		return {
+			set_invulnerable = function() end,
+			set_unkillable = function(_, value)
+				unkillable = value
+				protected[unit] = (protected[unit] or 0) + 1
+			end,
+		}
 	end,
-	extension = function() return { get_parent_unit = function() return holder end } end,
+	extension = function() return { read_component = function() return disabled_state end } end,
 }
 package.preload["scripts/utilities/main_path_queries"] = function()
 	return {
@@ -175,7 +209,13 @@ package.preload["scripts/utilities/main_path_queries"] = function()
 	}
 end
 package.preload["scripts/utilities/player_movement"] = function()
-	return { teleport = function(_, position) teleports[#teleports + 1] = position.x end }
+	return { teleport = function(player, position)
+		if player.bot then
+			bot_teleports[#bot_teleports + 1] = position
+		else
+			teleports[#teleports + 1] = position.x
+		end
+	end }
 end
 package.preload["scripts/utilities/attack/attack"] = function()
 	return { execute = function(unit, profile, kind) kills[#kills + 1] = { unit = unit, profile = profile, kind = kind } end }
@@ -195,17 +235,22 @@ Managers = {
 	player = {
 		local_player = function() return { player_unit = player_unit } end,
 		players = function()
-			return { {
+			local players = { {
 				player_unit = player_unit,
 				is_human_controlled = function() return true end,
 				unit_is_alive = function() return player_unit ~= nil end,
 			} }
+			for _, bot in ipairs(bots) do
+				players[#players + 1] = bot
+			end
+			return players
 		end,
 	},
 	state = { game_mode = {
 		game_mode_name = function() return game_mode_name end,
 		complete_game_mode = function() completions = completions + 1 end,
 		end_conditions_met = function() return end_conditions end,
+		end_conditions_met_outcome = function() return end_conditions and outcome or nil end,
 	} },
 	multiplayer_session = {
 		leave = function(_, reason) leaves[#leaves + 1] = reason end,
@@ -247,7 +292,9 @@ local function load(plan_text)
 	title_state, game_mode_name, player_unit = nil, nil, nil
 	completions, solo_play_starts, solo_play_loaded = 0, 0, true
 	end_conditions, unkillable, teleports, path_total, mechanism_calls = false, nil, {}, 1000, {}
-	holder, kills, menu_view, selections, writes = nil, {}, new_menu_view(1), {}, {}
+	kills, menu_view, selections, writes = {}, new_menu_view(1), {}, {}
+	bots, protected, bot_teleports, outcome = {}, {}, {}, "won"
+	disabled_state, HEALTH_ALIVE = { is_disabled = false }, {}
 	selection_promise = pending()
 	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
 	offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, nil
@@ -375,28 +422,51 @@ objective_system:end_mission_objective("goal_a", 0)
 check(has_echo("autopilot: objective ended goal_a (flow)"), "flow objective end not logged")
 run(49)
 check(#teleports == 0 and unkillable == nil, "ran through before duration")
+bots[1] = new_bot()
 run(1)
 check(unkillable == true and has_echo("autopilot: player is invulnerable and unkillable"), "player not made unkillable")
+check(protected[bots[1].player_unit] == 1 and has_echo("autopilot: bot is invulnerable and unkillable"),
+	"bot not made invulnerable and unkillable")
 check(#teleports == 1 and teleports[1] == 2, "first teleport not 2 units along the path")
 run(20)
 check(#teleports == 21 and teleports[21] == 42, "path not advanced at 2 units per second")
-holder = {}
+bots[2] = new_bot()
 run(1)
-check(#kills == 1 and kills[1].unit == holder and kills[1].profile == "default_profile" and kills[1].kind == "instakill"
-	and has_echo("autopilot: killing the enemy holding the player"), "enemy holding the player not killed")
-check(#teleports == 22, "no teleport after freeing the player")
-holder = player_unit
+check(protected[bots[2].player_unit] == 1 and protected[bots[1].player_unit] == 1 and protected[player_unit] == 1,
+	"spawned bot not protected, or a unit protected twice")
+check(#teleports == 22, "path not advanced")
+-- Pounced: the live pouncer is killed, the run holds and the bots come to the player once.
+local pouncer = {}
+HEALTH_ALIVE[pouncer] = true
+disabled_state = { is_disabled = true, disabling_type = "pounced", disabling_unit = pouncer }
 run(1)
-check(#kills == 1 and #teleports == 23, "killed the player as its own parent")
-holder = nil
+check(#kills == 1 and kills[1].unit == pouncer and kills[1].profile == "default_profile" and kills[1].kind == "instakill"
+	and has_echo("autopilot: killing the enemy holding the player"), "disabling enemy not killed")
+check(has_echo("autopilot: player disabled (pounced)") and has_echo("autopilot: teleporting bots to the disabled player")
+	and teleports_to(player_unit) == 2, "bots not brought to the disabled player")
+HEALTH_ALIVE[pouncer] = nil
+run(5)
+check(#teleports == 22 and #kills == 1 and teleports_to(player_unit) == 2
+	and count(echoes, "autopilot: player disabled (pounced)") == 1, "advanced or repeated during one disable")
+disabled_state = { is_disabled = false }
+run(1)
+check(#teleports == 23, "path not resumed after the disable")
+-- Netted: only a rescue frees the player; the run holds, the player itself is never attacked.
+HEALTH_ALIVE[player_unit] = true
+disabled_state = { is_disabled = true, disabling_type = "netted", disabling_unit = player_unit }
+run(30)
+check(#teleports == 23 and #kills == 1 and has_echo("autopilot: player disabled (netted)")
+	and teleports_to(player_unit) == 4, "netted player advanced, attacked or bots not sent")
+disabled_state = { is_disabled = false }
 end_conditions = true
 run(600)
 check(#teleports == 23 and completions == 0, "kept running or completed after the level flow ended the mission")
 mod.on_game_state_changed("exit", "GameplayStateRun")
-local flow_end = echo_index("autopilot: mission ended by the level flow")
+local flow_end = echo_index("autopilot: mission ended by the level flow (won)")
 local mission_end = echo_index("autopilot: mission ended")
 check(flow_end and mission_end and flow_end < mission_end, "level flow end not logged before mission ended")
-check(quits == 1 and not has_echo("completing the mission"), "after_end=quit did not quit or completed")
+check(quits == 1 and not has_echo("completing the mission") and not has_echo("quitting (failed:"),
+	"after_end=quit did not quit, completed or failed")
 
 -- mission_end=run_through, nothing advances: stalled main objectives are ended by the autopilot,
 -- side objectives left alone, and only then is the mission completed by force.
@@ -431,6 +501,21 @@ check(completions == 1 and forced, "stalled run-through not completed by force")
 check(forced and forced > echo_index("autopilot: objective ended event_b (autopilot)"), "forced before objectives ended")
 run(60)
 check(completions == 1, "forced completion repeated")
+end_conditions = true
+run(1)
+check(has_echo("autopilot: mission ended by the forced completion (won)") and quits == 0, "forced win not reported")
+
+-- mission_end=run_through, the mission is lost: the run fails.
+load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+run(51)
+check(#teleports == 1, "run-through not started")
+end_conditions, outcome = true, "lost"
+run(1)
+check(has_echo("autopilot: mission ended by the level flow (lost)")
+	and quits == 1 and has_echo("autopilot: quitting (failed: mission lost)"), "lost mission not a failure")
 
 -- stop_at=hub: the main menu continue boots the hub, the run dwells duration_s there and quits.
 load("stop_at=hub\nduration_s=30\ntimeout_s=1000")

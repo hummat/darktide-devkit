@@ -3,7 +3,7 @@
 -- deleted as soon as it is read, so a later manual launch never repeats the run.
 local mod = get_mod("autopilot")
 -- Engine globals used by the run-through and the hub launch.
--- luacheck: read globals CLASS POSITION_LOOKUP Vector3 Vector3Box
+-- luacheck: read globals CLASS HEALTH_ALIVE Vector3 Vector3Box
 
 local PLAN_PATH = "./devkit_autopilot.txt"
 local MENU_RETRY_S = 10 -- between menu actions that did not move the game on
@@ -66,6 +66,8 @@ local Attack
 local DamageProfileTemplates
 local _objectives = {} -- { objective, system, started_t, pushed_t, finish_sent }, oldest first
 local _bots_stuck = {}
+local _protected_units = {} -- player and bot units made invulnerable and unkillable
+local _disabled -- the local player's current disable: { bots_sent }
 local _run_through_t
 local _path_distance
 local _path_total
@@ -439,7 +441,7 @@ local function _drive_menus()
 	end
 end
 
-local function _make_player_invulnerable(unkillable)
+local function _make_player_invulnerable()
 	_invulnerable_applied = true
 	local player_unit = _local_player_unit()
 	local health_extension = player_unit and ScriptUnit.has_extension(player_unit, "health_system")
@@ -449,13 +451,24 @@ local function _make_player_invulnerable(unkillable)
 	end
 
 	health_extension:set_invulnerable(true)
-	if unkillable then
-		-- Testify's run-through sets both flags (player_manager_testify.lua:33-52); invulnerable
-		-- blocks damage, unkillable keeps health above zero (player_unit_health_extension.lua:381-387).
-		health_extension:set_unkillable(true)
-		_log("player is invulnerable and unkillable")
-	else
-		_log("player is invulnerable")
+	_log("player is invulnerable")
+end
+
+-- Testify's run-through makes every player, bots included, invulnerable and unkillable
+-- (player_manager_testify.lua:33-52); invulnerable blocks damage, unkillable keeps health above zero
+-- (player_unit_health_extension.lua:381-387). Called every update, so respawned bots get both too.
+local function _protect_players()
+	for _, player in pairs(Managers.player:players()) do
+		local player_unit = player.player_unit
+		if player:unit_is_alive() and not _protected_units[player_unit] then
+			local health_extension = ScriptUnit.has_extension(player_unit, "health_system")
+			if health_extension then
+				_protected_units[player_unit] = true
+				health_extension:set_invulnerable(true)
+				health_extension:set_unkillable(true)
+				_log((player:is_human_controlled() and "player" or "bot") .. " is invulnerable and unkillable")
+			end
+		end
 	end
 end
 
@@ -545,7 +558,7 @@ local function _start_run_through()
 	_run_through_t = _clock
 	_path_distance = 0
 	_path_total = MainPathQueries.is_main_path_registered() and MainPathQueries.total_path_distance() or 0
-	_make_player_invulnerable(true)
+	_protect_players()
 	_log(string.format("running through the mission (main path %d)", math.floor(_path_total)))
 	if _path_total <= 0 then
 		_path_end_t = _clock
@@ -553,22 +566,45 @@ local function _start_run_through()
 	end
 end
 
--- Testify frees a disabled player before each teleport (player_manager_testify.lua:172-181). The
--- consumed, grabbed and mutant-charged states parent the player to the disabling enemy
--- (player_character_state_consumed.lua:94, player_character_state_grabbed.lua:93,
--- player_character_state_mutant_charged.lua:76); killing it ends the state. A spawn with a
--- non-platform parent sets the player as its own parent (player_unit_spawn_manager.lua:222), so
--- the player itself is skipped.
-local function _release_player(player_unit)
-	local locomotion_extension = ScriptUnit.extension(player_unit, "locomotion_system")
-	local parent_unit = locomotion_extension:get_parent_unit()
-	local unit_data_extension = parent_unit and parent_unit ~= player_unit
-		and ScriptUnit.has_extension(parent_unit, "unit_data_system")
+-- Every disabling state records its enemy in the disabled_character_state component and clears it
+-- on exit (player_character_state_pounced.lua:60-63,93-96, _netted.lua:97-99, _consumed.lua:77,
+-- _grabbed.lua:69, _mutant_charged.lua:63, _vortex_grabbed.lua:68, _warp_grabbed.lua:56; read as
+-- in minion_target_selection.lua:41). Like Testify (player_manager_testify.lua:172-181) the
+-- autopilot instakills a live disabling minion. Netted only ends through a rescue
+-- (player_character_state_netted.lua:230-243), so the bots are brought to the player once per
+-- disable. Returns true while the player is disabled; the run-through then holds still.
+local function _free_disabled_player()
+	local player_unit = _local_player_unit()
+	local disabled = player_unit
+		and ScriptUnit.extension(player_unit, "unit_data_system"):read_component("disabled_character_state")
+	if not (disabled and disabled.is_disabled) then
+		_disabled = nil
+		return false
+	end
+
+	if not _disabled then
+		_disabled = {}
+		_log("player disabled (" .. tostring(disabled.disabling_type) .. ")")
+	end
+	local disabling_unit = disabled.disabling_unit
+	local unit_data_extension = disabling_unit and disabling_unit ~= player_unit and HEALTH_ALIVE[disabling_unit]
+		and ScriptUnit.has_extension(disabling_unit, "unit_data_system")
 	if unit_data_extension and unit_data_extension:breed() then
 		_log("killing the enemy holding the player")
-		Attack.execute(parent_unit, DamageProfileTemplates.default, "instakill", true, "hit_world_position",
-			Unit.world_position(parent_unit, 1))
+		Attack.execute(disabling_unit, DamageProfileTemplates.default, "instakill", true, "hit_world_position",
+			Unit.world_position(disabling_unit, 1))
 	end
+	if not _disabled.bots_sent then
+		_disabled.bots_sent = true
+		_log("teleporting bots to the disabled player")
+		local position = Unit.world_position(player_unit, 1)
+		for _, player in pairs(Managers.player:players()) do
+			if not player:is_human_controlled() and player:unit_is_alive() then
+				PlayerMovement.teleport(player, position)
+			end
+		end
+	end
+	return true
 end
 
 -- Testify's teleport_players_to_main_path_point (player_manager_testify.lua:152-192) for the local
@@ -583,7 +619,6 @@ local function _advance_path(dt)
 	local position = MainPathQueries.position_from_distance(_path_distance)
 	local player_unit = _local_player_unit()
 	if position and player_unit then
-		_release_player(player_unit)
 		position.z = position.z + 0.5
 		PlayerMovement.teleport(Managers.player:local_player(1), position)
 	end
@@ -600,7 +635,9 @@ end
 local function _teleport_blocked_bots()
 	for _, player in pairs(Managers.player:players()) do
 		if not player:is_human_controlled() and player:unit_is_alive() then
-			local position = POSITION_LOOKUP[player.player_unit]
+			-- A fresh Vector3 from the engine; POSITION_LOOKUP entries are frame temporaries that no
+			-- longer hold a Vector3 at mod update time.
+			local position = Unit.world_position(player.player_unit, 1)
 			local stuck = _bots_stuck[player]
 			if not stuck or Vector3.distance_squared(stuck.position:unbox(), position) >= BOT_BLOCKED_DISTANCE_SQ then
 				_bots_stuck[player] = { position = Vector3Box(position), t = _clock }
@@ -622,20 +659,32 @@ end
 -- with no main objective left is completed by force.
 local function _run_through(dt)
 	local game_mode = Managers.state.game_mode
-	-- Set once evaluate_end_conditions reports an outcome (game_mode_manager.lua:385-390,437-439).
+	-- Set once evaluate_end_conditions reports an outcome (game_mode_manager.lua:385-390,437-443);
+	-- a loss comes from the failure conditions, e.g. all players disabled
+	-- (game_mode_coop_complete_objective.lua:179-198,221-231), and fails the run.
 	if game_mode:end_conditions_met() then
 		if not _flow_end_logged then
 			_flow_end_logged = true
-			_log("mission ended by the level flow")
+			local outcome = game_mode:end_conditions_met_outcome()
+			_log(string.format("mission ended by %s (%s)", _completion_requested and "the forced completion"
+				or "the level flow", tostring(outcome)))
+			if outcome == "lost" then
+				_quit("failed: mission lost")
+			end
 		end
+		return
+	elseif _completion_requested then
 		return
 	end
 
 	if not _run_through_t then
 		_start_run_through()
 	end
-	_advance_path(dt)
-	_teleport_blocked_bots()
+	_protect_players()
+	if not _free_disabled_player() then
+		_advance_path(dt)
+		_teleport_blocked_bots()
+	end
 	_push_stalled_objective()
 
 	if _path_end_t and _clock - _path_end_t >= RUN_THROUGH_END_GRACE_S and not _has_open_objective() then
@@ -652,18 +701,19 @@ local function _run_mission(dt)
 	end
 
 	if _plan.invulnerable and not _invulnerable_applied then
-		_make_player_invulnerable(false)
+		_make_player_invulnerable()
 	end
 
-	if elapsed < _plan.duration_s or _completion_requested then
-		return
-	end
-
-	if _plan.mission_end == "quit" then
-		_quit("mission duration reached")
+	if elapsed < _plan.duration_s then
 		return
 	elseif _plan.mission_end == "run_through" then
+		-- Runs on after a forced completion to report its outcome.
 		_run_through(dt)
+		return
+	elseif _completion_requested then
+		return
+	elseif _plan.mission_end == "quit" then
+		_quit("mission duration reached")
 		return
 	end
 
