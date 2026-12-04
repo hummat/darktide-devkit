@@ -191,11 +191,18 @@ local function require_table(path)
 	return ok and type(value) == "table" and value or nil
 end
 
+-- Perk and curio-trait items (item_type PERK) have an empty display_name; the game shows only their
+-- description, localized with the rolled values (TraitValueParser.trait_description,
+-- scripts/utilities/trait_value_parser.lua:65-70). Their raw description template is the name source.
+local function is_perk(item)
+	return item.item_type == "PERK" and type(item.description) == "string" and item.description ~= ""
+end
+
 local function collect_items(MasterItems)
-	local items, named = {}, 0
+	local items, named, perks = {}, 0, 0
 
 	for id, item in pairs(MasterItems.get_cached()) do
-		if type(item) == "table" and type(item.display_name) == "string" and item.display_name ~= "" then
+		if type(item) == "table" and (type(item.display_name) == "string" and item.display_name ~= "" or is_perk(item)) then
 			local description_key = type(item.description) == "string" and item.description ~= "" and item.description or nil
 			local record = text_record(item.display_name, description_key)
 
@@ -222,11 +229,13 @@ local function collect_items(MasterItems)
 
 			if record.display_name then
 				named = named + 1
+			elseif record.description then
+				perks = perks + 1
 			end
 		end
 	end
 
-	return items, named
+	return items, named, perks
 end
 
 local function collect_talents(ArchetypeTalents)
@@ -316,7 +325,7 @@ local function dump()
 		return nil, "could not require MasterItems, ArchetypeTalents or Archetypes"
 	end
 
-	local items, item_count = collect_items(MasterItems)
+	local items, item_count, perk_count = collect_items(MasterItems)
 	local talents, talent_count = collect_talents(ArchetypeTalents)
 	local archetypes = collect_archetypes(Archetypes)
 	local settings = rawget(_G, "APPLICATION_SETTINGS") or {}
@@ -346,11 +355,11 @@ local function dump()
 	file:write(table.concat(out, "\n"))
 	file:close()
 
-	return item_count, talent_count
+	return item_count, talent_count, perk_count
 end
 
 local function run_dump()
-	local ok, item_count, talent_count = pcall(dump)
+	local ok, item_count, talent_count, perk_count = pcall(dump)
 
 	if not ok then
 		mod:echo("loc_dump: failed: " .. tostring(item_count))
@@ -358,7 +367,7 @@ local function run_dump()
 		mod:echo("loc_dump: failed: " .. tostring(talent_count))
 	else
 		dumped = true
-		mod:echo(string.format("loc_dump: wrote %d items, %d talents to %s", item_count, talent_count, PATH))
+		mod:echo(string.format("loc_dump: wrote %d items, %d perks, %d talents to %s", item_count, perk_count, talent_count, PATH))
 	end
 end
 
