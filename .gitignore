@@ -1,0 +1,9 @@
+__pycache__/
+# Dump outputs: loc_dump writes into its own mod directory, so a symlinked checkout receives it.
+/mods/loc_dump/loc-dump.json
+# The other mods write under the game's binaries/ directory; ignore stray copies.
+*_dump_output.json
+*_dump_diag.txt
+build_dump_*.json
+master_items_dump.json
+item-catalog*.json
