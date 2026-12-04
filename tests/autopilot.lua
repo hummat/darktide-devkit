@@ -12,7 +12,11 @@
 -- mission_objective_system.lua:199,332,523, MissionObjectiveBase.name/group_id/is_side_mission/
 -- synchronizer_extension/stage/stage_count/stage_done mission_objective_base.lua:434,438,717,426,478,486,196,
 -- StateMainMenu._continue/_waiting_for_synchronizations state_main_menu.lua:497,282,
--- MechanismManager.change_mechanism/wanted_transition/trigger_event mechanism_manager.lua:239,277,307)
+-- MechanismManager.change_mechanism/wanted_transition/trigger_event mechanism_manager.lua:239,277,307,
+-- PlayerUnitLocomotionExtension.get_parent_unit player_unit_locomotion_extension.lua:1090,
+-- Attack.execute attack.lua:45 (called as in player_manager_testify.lua:172-181),
+-- MainMenuView._character_list_widgets/_selected_character_list_index/_on_character_widget_selected
+-- main_menu_view.lua:893-983,495, AccountService.set_selected_character_id account_service.lua:218)
 -- and DMF (DMFMod.hook/hook_require dmf hooks.lua:438,455).
 -- luacheck: globals CLASS package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
@@ -26,6 +30,23 @@ end
 local files, echoes, quits, events, leaves, views
 local title_state, game_mode_name, player_unit, completions, solo_play_starts, solo_play_loaded
 local end_conditions, unkillable, teleports, path_total, objective_system, mechanism_calls
+local holder, kills, menu_view, selections, writes, selection_promise
+
+-- The main menu's operative list: three operatives "a", "b", "c", the given one selected.
+local function new_menu_view(selected)
+	local widgets = {}
+	for i, character_id in ipairs({ "a", "b", "c" }) do
+		widgets[i] = { content = { profile = { character_id = character_id } } }
+	end
+	return {
+		_character_list_widgets = widgets,
+		_selected_character_list_index = selected,
+		_on_character_widget_selected = function(self, index)
+			selections[#selections + 1] = index
+			self._selected_character_list_index = index
+		end,
+	}
+end
 
 local function has_echo(text)
 	for _, line in ipairs(echoes) do
@@ -105,10 +126,19 @@ Mods = { lua = {
 	os = { remove = function(path) files[path] = nil end },
 } }
 Application = { quit = function() quits = quits + 1 end }
-Unit = { alive = function(unit) return unit ~= nil end }
-ScriptUnit = { has_extension = function()
-	return { set_invulnerable = function() end, set_unkillable = function(_, value) unkillable = value end }
-end }
+Unit = {
+	alive = function(unit) return unit ~= nil end,
+	world_position = function(unit) return unit end,
+}
+ScriptUnit = {
+	has_extension = function(_, system)
+		if system == "unit_data_system" then
+			return { breed = function() return {} end }
+		end
+		return { set_invulnerable = function() end, set_unkillable = function(_, value) unkillable = value end }
+	end,
+	extension = function() return { get_parent_unit = function() return holder end } end,
+}
 package.preload["scripts/utilities/main_path_queries"] = function()
 	return {
 		is_main_path_registered = function() return true end,
@@ -119,10 +149,17 @@ end
 package.preload["scripts/utilities/player_movement"] = function()
 	return { teleport = function(_, position) teleports[#teleports + 1] = position.x end }
 end
+package.preload["scripts/utilities/attack/attack"] = function()
+	return { execute = function(unit, profile, kind) kills[#kills + 1] = { unit = unit, profile = profile, kind = kind } end }
+end
+package.preload["scripts/settings/damage/damage_profile_templates"] = function()
+	return { default = "default_profile" }
+end
 Managers = {
 	ui = {
 		view_active = function(_, name) return views[name] == true end,
 		view_instance = function(_, name)
+			if name == "main_menu_view" then return menu_view end
 			return name == "title_view" and { _parent = { state = function() return title_state end } } or nil
 		end,
 	},
@@ -146,6 +183,10 @@ Managers = {
 		leave = function(_, reason) leaves[#leaves + 1] = reason end,
 		boot_singleplayer_session = function() mechanism_calls[#mechanism_calls + 1] = "boot" end,
 	},
+	data_service = { account = { set_selected_character_id = function(_, character_id)
+		writes[#writes + 1] = character_id
+		return selection_promise
+	end } },
 	mechanism = {
 		change_mechanism = function(_, name) mechanism_calls[#mechanism_calls + 1] = "change_mechanism " .. name end,
 		trigger_event = function(_, event) mechanism_calls[#mechanism_calls + 1] = "trigger_event " .. event end,
@@ -159,6 +200,11 @@ local function load(plan_text)
 	title_state, game_mode_name, player_unit = nil, nil, nil
 	completions, solo_play_starts, solo_play_loaded = 0, 0, true
 	end_conditions, unkillable, teleports, path_total, mechanism_calls = false, nil, {}, 1000, {}
+	holder, kills, menu_view, selections, writes = nil, {}, new_menu_view(1), {}, {}
+	selection_promise = {
+		next = function(self, on_done) self.resolve = on_done; return self end,
+		catch = function(self, on_error) self.reject = on_error; return self end,
+	}
 	objective_system = new_objective_system()
 	CLASS = { StateMainMenu = { update = function() return nil end } }
 	for key in pairs(mod) do
@@ -191,6 +237,10 @@ check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=
 	.. "mission_end=run_through, after_end=quit, invulnerable=false)"), "hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
+load("select_operative=2\n")
+check(has_echo("invulnerable=false, select_operative=2)"), "select_operative not parsed")
+load("select_operative=0\n")
+check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
 
 -- Title: continue only while StateTitle is idle, never after StateTitle exited.
 load("timeout_s=1000")
@@ -214,6 +264,8 @@ check(quits == 0, "quit before the main menu settled")
 run(1)
 check(quits == 1 and solo_play_starts == 0, "stop_at=main_menu did not quit cleanly")
 check(has_echo("autopilot: quitting (reached main menu)") and not mod.is_active(), "wrong quit reason")
+check(has_echo("autopilot: main menu operative 1 of 3") and #selections == 0 and #writes == 0,
+	"operative position not reported or selected without select_operative")
 run(100)
 check(quits == 1, "quit twice")
 
@@ -221,7 +273,7 @@ check(quits == 1, "quit twice")
 load("timeout_s=1000")
 solo_play_loaded, views.main_menu_view = false, true
 run(6)
-check(quits == 1 and has_echo("autopilot: quitting (SoloPlay is not loaded)"), "missing SoloPlay not reported")
+check(quits == 1 and has_echo("autopilot: quitting (failed: SoloPlay is not loaded)"), "missing SoloPlay not reported")
 
 -- mission_end=complete, after_end=main_menu.
 load("duration_s=30\nmission_end=complete\nafter_end=main_menu\ntimeout_s=1000")
@@ -280,9 +332,18 @@ check(unkillable == true and has_echo("autopilot: player is invulnerable and unk
 check(#teleports == 1 and teleports[1] == 2, "first teleport not 2 units along the path")
 run(20)
 check(#teleports == 21 and teleports[21] == 42, "path not advanced at 2 units per second")
+holder = {}
+run(1)
+check(#kills == 1 and kills[1].unit == holder and kills[1].profile == "default_profile" and kills[1].kind == "instakill"
+	and has_echo("autopilot: killing the enemy holding the player"), "enemy holding the player not killed")
+check(#teleports == 22, "no teleport after freeing the player")
+holder = player_unit
+run(1)
+check(#kills == 1 and #teleports == 23, "killed the player as its own parent")
+holder = nil
 end_conditions = true
 run(600)
-check(#teleports == 21 and completions == 0, "kept running or completed after the level flow ended the mission")
+check(#teleports == 23 and completions == 0, "kept running or completed after the level flow ended the mission")
 mod.on_game_state_changed("exit", "GameplayStateRun")
 local flow_end = echo_index("autopilot: mission ended by the level flow")
 local mission_end = echo_index("autopilot: mission ended")
@@ -349,7 +410,46 @@ load("stop_at=hub\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
 mod.on_game_state_changed("enter", "StateError")
-check(quits == 1 and has_echo("autopilot: quitting (hub run left the path (StateError))"), "StateError did not end the hub run")
+check(quits == 1 and has_echo("autopilot: quitting (failed: hub run left the path (StateError))"),
+	"StateError did not end the hub run")
+
+-- select_operative with stop_at=main_menu: reports the old position, selects, writes the selection
+-- and quits only once the write resolved.
+load("stop_at=main_menu\nselect_operative=2\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+check(has_echo("autopilot: main menu operative 1 of 3") and has_echo("autopilot: selected operative 2"),
+	"operative not reported or selected")
+check(#selections == 1 and selections[1] == 2 and #writes == 1 and writes[1] == "b", "wrong operative selected or written")
+run(30)
+check(quits == 0, "quit before the selection write resolved")
+selection_promise.resolve()
+run(1)
+check(quits == 1 and has_echo("autopilot: selection write succeeded")
+	and has_echo("autopilot: quitting (reached main menu)"), "did not quit after the selection write")
+
+load("stop_at=main_menu\nselect_operative=3\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+selection_promise.reject()
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: selection write rejected)"), "rejected write not a failure")
+
+-- select_operative before a SoloPlay start: the continue waits MENU_RETRY_S after the selection and
+-- leaves the write to the game's continue.
+load("select_operative=3\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+check(selections[1] == 3 and #writes == 0 and solo_play_starts == 0, "selection wrong or SoloPlay started with it")
+run(9)
+check(solo_play_starts == 0, "SoloPlay started before MENU_RETRY_S after the selection")
+run(1)
+check(solo_play_starts == 1 and menu_view._selected_character_list_index == 3, "SoloPlay not started after the selection")
+
+load("select_operative=4\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+check(quits == 1 and has_echo("autopilot: quitting (failed: no operative 4 (list has 3))"), "missing operative not a failure")
 
 -- Timeout quits from any state.
 load("timeout_s=50")

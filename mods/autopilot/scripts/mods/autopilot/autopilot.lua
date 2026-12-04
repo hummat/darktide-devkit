@@ -17,7 +17,9 @@ local BOT_BLOCKED_S = 15 -- Testify's run_through_mission value (combat_test_cas
 local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
 local HUB_PATH_STATES = { StateLoading = true, StateGameplay = true }
-local PLAN_KEYS = { "timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable" }
+local PLAN_KEYS = { "timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative" }
+-- Keys without a default: a whole number from 1, or unset.
+local PLAN_OPTIONAL_COUNTS = { select_operative = true }
 local PLAN_DEFAULTS = {
 	timeout_s = 1200,
 	stop_at = "mission",
@@ -44,9 +46,15 @@ local _invulnerable_applied
 local _in_game_score
 local _finished
 local _state_title_exited
+-- Main menu operative: reported once per settled main menu; the selection runs once per run.
+local _operative_reported
+local _operative_selected
+local _selection_write -- stop_at=main_menu: nil, "pending", "ok", "failed"
 -- mission_end=run_through
 local MainPathQueries
 local PlayerMovement
+local Attack
+local DamageProfileTemplates
 local _objectives = {} -- { objective, system, started_t, pushed_t, finish_sent }, oldest first
 local _bots_stuck = {}
 local _run_through_t
@@ -66,7 +74,10 @@ end
 -- Returns the parsed value, or nil when the text is not valid for the key.
 local function _parse_value(key, text)
 	local default = PLAN_DEFAULTS[key]
-	if type(default) == "number" then
+	if PLAN_OPTIONAL_COUNTS[key] then
+		local number = tonumber(text)
+		return number and number >= 1 and number % 1 == 0 and number or nil
+	elseif type(default) == "number" then
 		local number = tonumber(text)
 		return number and number >= 0 and number % 1 == 0 and number or nil
 	elseif type(default) == "boolean" then
@@ -172,6 +183,7 @@ end
 local function _main_menu_settled()
 	if not _view_active("main_menu_view") then
 		_main_menu_since_t = nil
+		_operative_reported = nil
 		return false
 	end
 
@@ -181,6 +193,47 @@ end
 
 local function _menu_action_due()
 	return not _last_menu_action_t or _clock - _last_menu_action_t >= MENU_RETRY_S
+end
+
+-- MainMenuView keeps one widget per operative in the shown list order and the selected widget's
+-- position (main_menu_view.lua:427-449 sorts, :893-983 builds _character_list_widgets and
+-- _selected_character_list_index). Only positions are logged, never ids or names.
+local function _report_operative()
+	_operative_reported = true
+	local view = Managers.ui:view_instance("main_menu_view")
+	local widgets = view and view._character_list_widgets
+	if widgets then
+		_log(string.format("main menu operative %s of %d", tostring(view._selected_character_list_index), #widgets))
+	end
+end
+
+-- Selects like a click on the operative list: _on_character_widget_selected (main_menu_view.lua:495-517)
+-- triggers event_request_select_new_profile, which StateMainMenu turns into _set_selected_profile
+-- (state_main_menu.lua:111-113, :219-245). The continue then writes the selection through
+-- AccountService.set_selected_character_id (state_main_menu.lua:176-197). stop_at=main_menu never
+-- continues, so it makes that same call itself (account_service.lua:218-226).
+local function _select_operative()
+	_operative_selected = true
+	local index = _plan.select_operative
+	local view = Managers.ui:view_instance("main_menu_view")
+	local widgets = view and view._character_list_widgets or {}
+	local widget = widgets[index]
+	local profile = widget and widget.content.profile
+	if not profile then
+		_quit(string.format("failed: no operative %d (list has %d)", index, #widgets))
+		return
+	end
+
+	view:_on_character_widget_selected(index, true)
+	_log("selected operative " .. index)
+	if _plan.stop_at == "main_menu" then
+		_selection_write = "pending"
+		Managers.data_service.account:set_selected_character_id(profile.character_id):next(function()
+			_selection_write = "ok"
+		end):catch(function()
+			_selection_write = "failed"
+		end)
+	end
 end
 
 local function _drive_menus()
@@ -193,9 +246,23 @@ local function _drive_menus()
 		_log("continuing past the title screen")
 		Managers.event:trigger("event_state_title_continue")
 	elseif _main_menu_settled() then
+		if not _operative_reported then
+			_report_operative()
+		end
+		if _plan.select_operative and not _operative_selected then
+			-- The continue waits MENU_RETRY_S, so the new operative's narrative loads first.
+			_last_menu_action_t = _clock
+			_select_operative()
+			return
+		end
 		if _plan.stop_at == "main_menu" then
+			if _selection_write == "pending" then
+				return
+			elseif _selection_write then
+				_log("selection write " .. (_selection_write == "ok" and "succeeded" or "failed"))
+			end
 			_log("reached the main menu")
-			_quit("reached main menu")
+			_quit(_selection_write == "failed" and "failed: selection write rejected" or "reached main menu")
 			return
 		end
 		if not _menu_action_due() then
@@ -214,7 +281,7 @@ local function _drive_menus()
 
 		local solo_play = get_mod("SoloPlay")
 		if not (solo_play and solo_play.start_game) then
-			_quit("SoloPlay is not loaded")
+			_quit("failed: SoloPlay is not loaded")
 			return
 		end
 
@@ -324,6 +391,8 @@ local function _start_run_through()
 	-- Game modules; DMF mods share the game's require.
 	MainPathQueries = MainPathQueries or require("scripts/utilities/main_path_queries")
 	PlayerMovement = PlayerMovement or require("scripts/utilities/player_movement")
+	Attack = Attack or require("scripts/utilities/attack/attack")
+	DamageProfileTemplates = DamageProfileTemplates or require("scripts/settings/damage/damage_profile_templates")
 	_run_through_t = _clock
 	_path_distance = 0
 	_path_total = MainPathQueries.is_main_path_registered() and MainPathQueries.total_path_distance() or 0
@@ -332,6 +401,24 @@ local function _start_run_through()
 	if _path_total <= 0 then
 		_path_end_t = _clock
 		_log("no main path to run")
+	end
+end
+
+-- Testify frees a disabled player before each teleport (player_manager_testify.lua:172-181). The
+-- consumed, grabbed and mutant-charged states parent the player to the disabling enemy
+-- (player_character_state_consumed.lua:94, player_character_state_grabbed.lua:93,
+-- player_character_state_mutant_charged.lua:76); killing it ends the state. A spawn with a
+-- non-platform parent sets the player as its own parent (player_unit_spawn_manager.lua:222), so
+-- the player itself is skipped.
+local function _release_player(player_unit)
+	local locomotion_extension = ScriptUnit.extension(player_unit, "locomotion_system")
+	local parent_unit = locomotion_extension:get_parent_unit()
+	local unit_data_extension = parent_unit and parent_unit ~= player_unit
+		and ScriptUnit.has_extension(parent_unit, "unit_data_system")
+	if unit_data_extension and unit_data_extension:breed() then
+		_log("killing the enemy holding the player")
+		Attack.execute(parent_unit, DamageProfileTemplates.default, "instakill", true, "hit_world_position",
+			Unit.world_position(parent_unit, 1))
 	end
 end
 
@@ -345,7 +432,9 @@ local function _advance_path(dt)
 
 	_path_distance = math.min(_path_distance + dt * RUN_THROUGH_SPEED, _path_total)
 	local position = MainPathQueries.position_from_distance(_path_distance)
-	if position and _local_player_unit() then
+	local player_unit = _local_player_unit()
+	if position and player_unit then
+		_release_player(player_unit)
 		position.z = position.z + 0.5
 		PlayerMovement.teleport(Managers.player:local_player(1), position)
 	end
@@ -496,6 +585,7 @@ end
 
 local function _return_to_main_menu()
 	if _main_menu_settled() then
+		_report_operative()
 		_log("reached the main menu")
 		_quit("returned to main menu")
 		return
@@ -559,7 +649,7 @@ function mod.on_game_state_changed(status, state)
 	if _plan and not _finished and (_hub_phase == "launching" or _hub_phase == "in_hub") then
 		if status == "enter" and not HUB_PATH_STATES[state] and not state:find("^Gameplay") then
 			_log("hub run entered " .. state)
-			_quit("hub run left the path (" .. state .. ")")
+			_quit("failed: hub run left the path (" .. state .. ")")
 		end
 		return
 	end
@@ -584,8 +674,10 @@ end
 _raw_plan, _plan = _read_plan()
 if _plan then
 	local parts = {}
-	for i, key in ipairs(PLAN_KEYS) do
-		parts[i] = key .. "=" .. tostring(_plan[key])
+	for _, key in ipairs(PLAN_KEYS) do
+		if _plan[key] ~= nil then
+			parts[#parts + 1] = key .. "=" .. tostring(_plan[key])
+		end
 	end
 	_log("plan loaded (" .. table.concat(parts, ", ") .. ")")
 

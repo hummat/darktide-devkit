@@ -70,16 +70,19 @@ tools/autopilot.sh --mods autopilot,SoloPlay --set scenarios=a,b
 | `--timeout S` | `timeout_s` | 1200 | Quit S seconds after the mod loads, whatever the game is doing. The runner kills the game 300 s later. |
 | `--stop-at main_menu\|mission\|hub` | `stop_at` | `mission` | `main_menu` quits once the main menu has settled and never starts a mission. `hub` (experimental) starts the Mourningstar locally instead of a SoloPlay mission, stays there `--duration` seconds, then applies `--after-end`; a game state off the loading-to-gameplay path, such as `StateError`, ends the run. |
 | `--duration S` | `duration_s` | 600 | Seconds in the mission, counted from 20 s after the player spawns, before the mission end action. With `--stop-at hub`, seconds in the hub. |
-| `--mission-end quit\|complete\|run_through` | `mission_end` | `quit` | `complete` wins the mission through the game mode instead of quitting. `run_through` makes the player invulnerable and unkillable and teleports them along the main path at 2 units/s, as the game's Testify run-through does, so the level flow ends the mission; objectives stalled for 30 s are finished by the autopilot, and only if the mission still has not ended 180 s after the path end is it completed by force (logged as `forced`). |
+| `--mission-end quit\|complete\|run_through` | `mission_end` | `quit` | `complete` wins the mission through the game mode instead of quitting. `run_through` makes the player invulnerable and unkillable and teleports them along the main path at 2 units/s, as the game's Testify run-through does, killing any enemy that holds the player first, so the level flow ends the mission; objectives stalled for 30 s are finished by the autopilot, and only if the mission still has not ended 180 s after the path end is it completed by force (logged as `forced`). |
 | `--after-end quit\|main_menu` | `after_end` | `quit` | `main_menu` exits to the main menu after the end-of-round screen (or the hub stay), then quits. |
 | `--invulnerable` | `invulnerable` | `false` | Makes the local player invulnerable once the mission has settled. |
+| `--select-operative N` | `select_operative` | unset | Selects the Nth operative of the main menu list (from 1) once the menu settles, so the continue saves that selection. With `--stop-at main_menu` the mod saves the selection itself and quits once the save has resolved. Every settled main menu logs `main menu operative <n> of <count>`. |
 | `--set KEY=VALUE` | any | | Extra keys for other mods, read with `get_mod("autopilot").plan_value(KEY)`. |
 
 `--mods a,b,c` replaces the user-mod lines of `mods/mod_load_order.txt` for one run and restores
 the file byte for byte afterwards. `--pre-launch CMD` runs `bash -c CMD` right before the launch
 and aborts on failure. `--on-start CMD` runs once a `Darktide.exe` process exists, with its pid in
 `AUTOPILOT_GAME_PID`, and kills the game if CMD fails. The runner exits 0 when the game quit on its
-own for a reason other than the timeout. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game
+own for a reason other than the timeout; quit reasons starting with `failed:` (SoloPlay missing, the
+hub run leaving its path, a missing operative or a rejected selection save) exit 1. `DARKTIDE_DIR`
+and `DARKTIDE_LOG_DIR` override the game
 and console-log directories.
 
 Other mods can read the run state through `get_mod("autopilot")`: `is_active()`,
