@@ -2,8 +2,8 @@
 -- working directory and launches the game. Without that file this mod does nothing. The plan is
 -- deleted as soon as it is read, so a later manual launch never repeats the run.
 local mod = get_mod("autopilot")
--- Engine globals used by the run-through and the hub launch.
--- luacheck: read globals CLASS HEALTH_ALIVE Vector3 Vector3Box
+-- Engine globals used by the run-through.
+-- luacheck: read globals HEALTH_ALIVE Vector3 Vector3Box
 
 local PLAN_PATH = "./devkit_autopilot.txt"
 local MENU_RETRY_S = 10 -- between menu actions that did not move the game on
@@ -18,6 +18,8 @@ local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/missi
 local GAMEPLAY_STATE_RUN_PATH = "scripts/game_states/game/gameplay_sub_states/gameplay_state_run"
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
 local HUB_PATH_STATES = { StateLoading = true, StateGameplay = true }
+-- stop_at values that go to the hub and run the hub checks there.
+local HUB_STOPS = { hub = true, hub_mission = true }
 -- Material pickups by pickup name (settings/pickup/pickups/consumable/{small,large}_{metal,platinum}_pickup.lua:
 -- their on_pickup_func registers plasteel or diamantine).
 local MATERIAL_PICKUPS = { small_metal = "plasteel", large_metal = "plasteel", small_platinum = "diamantine",
@@ -46,7 +48,7 @@ local PLAN_DEFAULTS = {
 	invulnerable = false,
 }
 local PLAN_CHOICES = {
-	stop_at = { main_menu = true, mission = true, hub = true },
+	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
 	mission_end = { quit = true, complete = true, run_through = true },
 	after_end = { quit = true, main_menu = true },
 	buy_offer = { credits = true }, -- no default: unset buys nothing
@@ -90,9 +92,9 @@ local _path_distance
 local _path_total
 local _path_end_t
 local _flow_end_logged
--- stop_at=hub: nil, "launching", "in_hub", "leaving"
+-- stop_at=hub|hub_mission: nil, "launching", "in_hub", "leaving"; hub_mission clears it once the
+-- SoloPlay mission is started from the hub.
 local _hub_phase
-local _hub_booted
 local _hub_reached_t
 -- stop_at=hub checks once the hub is reached: "journey", "wallet", "next_view", "open", "shown"
 local _hub_step
@@ -421,8 +423,8 @@ local function _drive_menus()
 			_select_operative()
 			return
 		end
-		-- stop_at=hub buys in the hub instead (_run_hub).
-		if _plan.buy_offer and not _purchase and _plan.stop_at ~= "hub" then
+		-- stop_at=hub|hub_mission buys in the hub instead (_run_hub).
+		if _plan.buy_offer and not _purchase and not HUB_STOPS[_plan.stop_at] then
 			_start_purchase()
 			return
 		end
@@ -450,11 +452,11 @@ local function _drive_menus()
 		end
 
 		_last_menu_action_t = _clock
-		if _plan.stop_at == "hub" then
-			-- Continue the main menu the way SoloPlay.start_game does (SoloPlay.lua:361-364); the
-			-- StateMainMenu.update hook below boots the hub once the selected character is set.
+		if HUB_STOPS[_plan.stop_at] then
+			-- Continue like the main menu's Play button: with no session, StateMainMenu.update then
+			-- calls find_available_session (state_main_menu.lua:565-580).
 			_hub_phase = "launching"
-			_log("starting the hub locally")
+			_log("continuing to the hub")
 			Managers.event:trigger("event_state_main_menu_continue")
 			return
 		end
@@ -850,37 +852,23 @@ local function _hook_gameplay_run(GameplayStateRun)
 	end)
 end
 
--- stop_at=hub: SoloPlay's main-menu launch (SoloPlay.lua:281-319) with the hub mechanism. Once the
--- continue has set the selected character (state_main_menu.lua:176-197, :497) and nothing syncs
--- (:282-287, :565-567), boot a local session and switch to the hub the way the mechanism manager
--- falls back to it (mechanism_manager.lua:290). MechanismHub reads only context.server_channel, and
--- nil makes this peer the owner; it always loads hub_ship (mechanism_hub.lua:13-41). Its first
--- wanted_transition returns StateLoading (:125-157), which StateMainMenu must return itself.
-local function _hook_main_menu()
-	mod:hook(CLASS.StateMainMenu, "update", function(func, self, main_dt, main_t)
-		if _hub_phase == "launching" and not _finished then
-			if _hub_booted then
-				local next_state, state_context = Managers.mechanism:wanted_transition()
-				if next_state then
-					return next_state, state_context
-				end
-			else
-				local profiles_syncing, character_syncing = self:_waiting_for_synchronizations()
-				if self._continue and not profiles_syncing and not character_syncing then
-					_hub_booted = true
-					Managers.multiplayer_session:boot_singleplayer_session()
-					Managers.mechanism:change_mechanism("hub", {})
-					Managers.mechanism:trigger_event("all_players_ready")
-					local next_state, state_context = Managers.mechanism:wanted_transition()
-					if next_state then
-						return next_state, state_context
-					end
-					return
-				end
-			end
-		end
-		return func(self, main_dt, main_t)
-	end)
+-- stop_at=hub_mission: once the hub checks passed, start a SoloPlay mission from the hub.
+-- SoloPlay allows that unless a player hosts the session (SoloPlay.lua:343-353), and start_game
+-- then hosts the mission locally (:355-398); the mission is then detected and run as with
+-- stop_at=mission.
+local function _start_mission_from_hub()
+	local solo_play = get_mod("SoloPlay")
+	if not (solo_play and solo_play.start_game and solo_play.can_start_game) then
+		_quit("failed: SoloPlay is not loaded")
+		return
+	elseif not solo_play.can_start_game() then
+		_quit("failed: SoloPlay cannot start a mission from this hub")
+		return
+	end
+
+	_hub_phase = nil
+	_log("starting the SoloPlay mission from the hub")
+	solo_play.start_game("normal")
 end
 
 -- A facility view that did not open is reported; only the credits vendor fails the run.
@@ -984,6 +972,9 @@ local function _run_hub()
 	if _hub_failure then
 		_quit("failed: " .. _hub_failure)
 		return
+	elseif _plan.stop_at == "hub_mission" then
+		_start_mission_from_hub()
+		return
 	elseif _plan.after_end == "quit" then
 		_quit("hub checks done")
 		return
@@ -1059,7 +1050,7 @@ function mod.on_game_state_changed(status, state)
 		_in_game_score = status == "enter"
 	end
 
-	-- Between the main menu and the end of the hub dwell only loading and gameplay states belong
+	-- Between the main menu and the end of the hub checks only loading and gameplay states belong
 	-- to the run; anything else (StateError, a fall back to StateMainMenu) ends it.
 	if _plan and not _finished and (_hub_phase == "launching" or _hub_phase == "in_hub") then
 		if status == "enter" and not HUB_PATH_STATES[state] and not state:find("^Gameplay") then
@@ -1096,13 +1087,10 @@ if _plan then
 	end
 	_log("plan loaded (" .. table.concat(parts, ", ") .. ")")
 
-	if _plan.stop_at == "mission" then
+	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then
 		mod:hook_require(GAMEPLAY_STATE_RUN_PATH, _hook_gameplay_run)
 		if _plan.mission_end == "run_through" then
 			mod:hook_require(OBJECTIVE_SYSTEM_PATH, _hook_objectives)
 		end
-	end
-	if _plan.stop_at == "hub" then
-		_hook_main_menu()
 	end
 end

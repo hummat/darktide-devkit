@@ -40,7 +40,7 @@ local function check(condition, message)
 end
 
 local files, echoes, quits, events, leaves, views
-local title_state, game_mode_name, player_unit, completions, solo_play_starts, solo_play_loaded
+local title_state, game_mode_name, player_unit, completions, solo_play_starts, solo_play_loaded, solo_play_can_start
 local end_conditions, unkillable, teleports, path_total, objective_system, mechanism_calls
 local kills, menu_view, selections, writes, selection_promise
 local bots, protected, bot_teleports, char_states, disabling, assisted, outcome
@@ -203,7 +203,10 @@ local mod = {
 	end,
 }
 local KEPT_MOD_KEYS = { echo = true, hook = true, hook_safe = true, hook_require = true }
-local solo_play = { start_game = function() solo_play_starts = solo_play_starts + 1 end }
+local solo_play = {
+	start_game = function() solo_play_starts = solo_play_starts + 1 end,
+	can_start_game = function() return solo_play_can_start end,
+}
 get_mod = function(name)
 	if name == "autopilot" then return mod end
 	return name == "SoloPlay" and solo_play_loaded and solo_play or nil
@@ -396,7 +399,7 @@ local function load(plan_text)
 	files = { [PLAN_PATH] = plan_text }
 	echoes, quits, events, leaves, views = {}, 0, {}, {}, {}
 	title_state, game_mode_name, player_unit = nil, nil, nil
-	completions, solo_play_starts, solo_play_loaded = 0, 0, true
+	completions, solo_play_starts, solo_play_loaded, solo_play_can_start = 0, 0, true, true
 	end_conditions, unkillable, teleports, path_total, mechanism_calls = false, nil, {}, 1000, {}
 	kills, menu_view, selections, writes = {}, new_menu_view(1), {}, {}
 	bots, protected, bot_teleports, outcome = {}, {}, {}, "won"
@@ -696,18 +699,16 @@ end_conditions = true
 run(1)
 check(has_echo("autopilot: mission materials plasteel=2 diamantine=1"), "mission materials not reported")
 
--- stop_at=hub: the main menu continue boots the hub; there the run waits for the journey data,
+-- stop_at=hub: the main menu continues like its Play button (the game then finds the session
+-- itself); in the hub the run waits for the journey data,
 -- reports the facilities, buys, opens the credits vendor for HUB_VIEW_SHOWN_S, then every other
 -- unlocked facility for HUB_FACILITY_SHOWN_S, and quits.
 load("stop_at=hub\nbuy_offer=credits\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
-check(has_echo("autopilot: starting the hub locally") and count(events, "event_state_main_menu_continue") == 1
-	and solo_play_starts == 0 and #purchases == 0, "hub not started from the main menu, or bought there")
-local main_menu = { _continue = true, _waiting_for_synchronizations = function() return false, false end }
-check(CLASS.StateMainMenu.update(main_menu, 0, 0) == "StateLoading", "StateMainMenu did not return the hub loading")
-check(table.concat(mechanism_calls, ",") == "boot,change_mechanism hub,trigger_event all_players_ready",
-	"hub not booted like SoloPlay")
+check(has_echo("autopilot: continuing to the hub") and count(events, "event_state_main_menu_continue") == 1
+	and solo_play_starts == 0 and #purchases == 0, "hub not continued from the main menu, or bought there")
+check(#mechanism_calls == 0, "the hub was booted by the autopilot instead of the game")
 for _, state in ipairs({ "StateLoading", "StateGameplay", "GameplayStateInit", "GameplayStateRun" }) do
 	mod.on_game_state_changed("enter", state)
 end
@@ -830,6 +831,56 @@ run(6)
 mod.on_game_state_changed("enter", "StateError")
 check(quits == 1 and has_echo("autopilot: quitting (failed: hub run left the path (StateError))"),
 	"StateError did not end the hub run")
+
+-- stop_at=hub_mission: the hub checks pass, then a SoloPlay mission starts from the hub and runs
+-- as with stop_at=mission.
+load("stop_at=hub_mission\nduration_s=30\nmission_end=complete\ntimeout_s=2000")
+journey_ready = true
+blocked = { omnissiah = "loc_narrative_unknown_lock_reason", requisitorium = "loc_narrative_unknown_lock_reason",
+	commissary = "loc_narrative_unknown_lock_reason" }
+views.main_menu_view = true
+run(6)
+check(has_echo("autopilot: continuing to the hub") and solo_play_starts == 0, "hub_mission did not continue to the hub")
+for _, state in ipairs({ "StateLoading", "StateGameplay", "GameplayStateInit", "GameplayStateRun" }) do
+	mod.on_game_state_changed("enter", state)
+end
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(10)
+check(has_echo("autopilot: hub view credits_vendor_background_view opened") and solo_play_starts == 0 and quits == 0,
+	"mission started before the hub checks finished")
+run(1)
+check(solo_play_starts == 1 and has_echo("autopilot: starting the SoloPlay mission from the hub") and quits == 0
+	and not has_echo("quitting (hub checks done)"), "SoloPlay mission not started from the hub")
+mod.on_game_state_changed("exit", "GameplayStateRun")
+mod.on_game_state_changed("enter", "StateLoading")
+check(quits == 0, "leaving the hub ended the run")
+game_mode_name, player_unit = "coop_complete_objective", {}
+run(1)
+check(has_echo("autopilot: mission started"), "mission from the hub not detected")
+run(49)
+check(completions == 0, "completed before duration_s")
+run(1)
+check(completions == 1 and has_echo("autopilot: completing the mission"), "mission from the hub not completed")
+mod.on_game_state_changed("exit", "GameplayStateRun")
+check(quits == 1 and has_echo("autopilot: quitting (mission ended)"), "mission from the hub did not end the run")
+
+-- stop_at=hub_mission: a failed hub check quits before any mission; SoloPlay refusing the hub
+-- start fails the run.
+load("stop_at=hub_mission\ntimeout_s=2000")
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(45)
+check(quits == 1 and has_echo("autopilot: quitting (failed: hub journey data missing)") and solo_play_starts == 0,
+	"failed hub check did not stop hub_mission before the mission")
+load("stop_at=hub_mission\ntimeout_s=2000")
+journey_ready, solo_play_can_start = true, false
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(30)
+check(quits == 1 and has_echo("autopilot: quitting (failed: SoloPlay cannot start a mission from this hub)")
+	and solo_play_starts == 0, "SoloPlay refusal not a failure")
 
 -- select_operative with stop_at=main_menu: reports the old position, selects, writes the selection
 -- and quits only once the write resolved.
