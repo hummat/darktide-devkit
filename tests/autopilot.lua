@@ -19,12 +19,16 @@
 -- MainMenuView._character_list_widgets/_selected_character_list_index/_on_character_widget_selected
 -- main_menu_view.lua:893-983,495, AccountService.set_selected_character_id account_service.lua:218,
 -- StoreService.combined_wallets/get_credits_store/purchase_item store_service.lua:366,229,288,
--- wallets:by_type store_service.lua:339-364, GearService.fetch_gear gear_service.lua:57)
--- and DMF (DMFMod.hook/hook_require dmf hooks.lua:438,455).
+-- wallets:by_type store_service.lua:339-364, GearService.fetch_gear gear_service.lua:57,
+-- GameplayStateRun.update/_gameplay_timer_registered and Managers.time:delta_time("gameplay")
+-- gameplay_state_run.lua:77,89-91)
+-- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
 local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
+local GAMEPLAY_STATE_RUN_PATH = "scripts/game_states/game/gameplay_sub_states/gameplay_state_run"
+local gameplay_run -- the GameplayStateRun class; a fresh one per load, so hooks do not stack
 local failures = 0
 local function check(condition, message)
 	if not condition then failures = failures + 1; io.stderr:write("FAIL ", message, "\n") end
@@ -157,11 +161,22 @@ local mod = {
 		local func = obj[method]
 		obj[method] = function(...) return handler(func, ...) end
 	end,
+	hook_safe = function(_, obj, method, handler)
+		local func = obj[method]
+		obj[method] = function(...)
+			func(...)
+			handler(...)
+		end
+	end,
 	hook_require = function(_, path, callback)
-		if path == OBJECTIVE_SYSTEM_PATH then callback(objective_system) end
+		if path == OBJECTIVE_SYSTEM_PATH then
+			callback(objective_system)
+		elseif path == GAMEPLAY_STATE_RUN_PATH then
+			callback(gameplay_run)
+		end
 	end,
 }
-local KEPT_MOD_KEYS = { echo = true, hook = true, hook_require = true }
+local KEPT_MOD_KEYS = { echo = true, hook = true, hook_safe = true, hook_require = true }
 local solo_play = { start_game = function() solo_play_starts = solo_play_starts + 1 end }
 get_mod = function(name)
 	if name == "autopilot" then return mod end
@@ -244,6 +259,7 @@ package.preload["scripts/settings/damage/damage_profile_templates"] = function()
 	return { default = "default_profile" }
 end
 Managers = {
+	time = { delta_time = function(_, timer) return timer == "gameplay" and 1 or nil end },
 	ui = {
 		view_active = function(_, name) return views[name] == true end,
 		view_instance = function(_, name)
@@ -320,15 +336,33 @@ local function load(plan_text)
 	offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, nil
 	objective_system = new_objective_system()
 	CLASS = { StateMainMenu = { update = function() return nil end } }
+	gameplay_run = { update = function() end }
 	for key in pairs(mod) do
 		if not KEPT_MOD_KEYS[key] then mod[key] = nil end
 	end
 	dofile(SCRIPT)
 end
 
+-- Each second: DMF's update event, then the gameplay state's update, as in a running game.
 local function run(seconds)
-	for _ = 1, seconds do mod.update(1) end
+	for _ = 1, seconds do
+		mod.update(1)
+		gameplay_run.update({ _gameplay_timer_registered = true })
+	end
 end
+
+-- Mission work runs only in the gameplay state's update, never from DMF's update event.
+load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+run(1)
+for _ = 1, 60 do mod.update(1) end
+check(#teleports == 0 and unkillable == nil, "mission work ran in DMF's update event")
+gameplay_run.update({ _gameplay_timer_registered = false })
+check(#teleports == 0, "mission work ran before the gameplay timer was registered")
+run(1)
+check(#teleports == 1 and unkillable == true, "mission work did not run in the gameplay update")
 
 -- No plan: inert.
 load(nil)

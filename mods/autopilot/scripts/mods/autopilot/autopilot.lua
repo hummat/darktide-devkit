@@ -15,6 +15,7 @@ local RUN_THROUGH_END_GRACE_S = 180 -- after the path end, before the forced com
 local BOT_BLOCKED_DISTANCE_SQ = 2 -- Testify compares the squared distance (player_manager_testify.lua:113-118)
 local BOT_BLOCKED_S = 15 -- Testify's run_through_mission value (combat_test_cases.lua:187)
 local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
+local GAMEPLAY_STATE_RUN_PATH = "scripts/game_states/game/gameplay_sub_states/gameplay_state_run"
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
 local HUB_PATH_STATES = { StateLoading = true, StateGameplay = true }
 local PLAN_KEYS = {
@@ -758,6 +759,20 @@ local function _run_mission(dt)
 	Managers.state.game_mode:complete_game_mode()
 end
 
+-- Mission work touches units (teleports, kills, rescues, health flags, objective pushes), and
+-- POSITION_LOOKUP with what reads it is only valid between position_lookup:pre_update and
+-- post_update (gameplay_state_run.lua:86,189). DMF's update event runs outside that window, so the
+-- mission runs after GameplayStateRun.update (:77-155), where Testify polls its requests too
+-- (:146-148), with the gameplay dt that update uses (:89-91).
+local function _hook_gameplay_run(GameplayStateRun)
+	mod:hook_safe(GameplayStateRun, "update", function(self)
+		if _plan and not _finished and _mission_start_t and not _mission_ended and not _hub_phase
+			and self._gameplay_timer_registered then
+			_run_mission(Managers.time:delta_time("gameplay"))
+		end
+	end)
+end
+
 -- stop_at=hub: SoloPlay's main-menu launch (SoloPlay.lua:281-319) with the hub mechanism. Once the
 -- continue has set the selected character (state_main_menu.lua:176-197, :497) and nothing syncs
 -- (:282-287, :565-567), boot a local session and switch to the hub the way the mechanism manager
@@ -864,7 +879,7 @@ function mod.update(dt)
 	elseif _hub_phase then
 		_run_hub()
 	elseif _mission_start_t then
-		_run_mission(dt)
+		return -- the mission runs in the GameplayStateRun.update hook
 	elseif _in_mission() then
 		_mission_start_t = _clock
 		_log("mission started")
@@ -917,8 +932,11 @@ if _plan then
 	end
 	_log("plan loaded (" .. table.concat(parts, ", ") .. ")")
 
-	if _plan.mission_end == "run_through" and _plan.stop_at == "mission" then
-		mod:hook_require(OBJECTIVE_SYSTEM_PATH, _hook_objectives)
+	if _plan.stop_at == "mission" then
+		mod:hook_require(GAMEPLAY_STATE_RUN_PATH, _hook_gameplay_run)
+		if _plan.mission_end == "run_through" then
+			mod:hook_require(OBJECTIVE_SYSTEM_PATH, _hook_objectives)
+		end
 	end
 	if _plan.stop_at == "hub" then
 		_hook_main_menu()
