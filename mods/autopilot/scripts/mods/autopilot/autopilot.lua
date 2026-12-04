@@ -64,10 +64,12 @@ local MainPathQueries
 local PlayerMovement
 local Attack
 local DamageProfileTemplates
+local PlayerUnitStatus
 local _objectives = {} -- { objective, system, started_t, pushed_t, finish_sent }, oldest first
 local _bots_stuck = {}
 local _protected_units = {} -- player and bot units made invulnerable and unkillable
-local _disabled -- the local player's current disable: { bots_sent }
+local _disables = {} -- per disabled player or bot unit: { state, forced, bots_sent }
+local _mission_lost -- a lost run_through with after_end=main_menu fails at the main menu
 local _run_through_t
 local _path_distance
 local _path_total
@@ -555,6 +557,7 @@ local function _start_run_through()
 	PlayerMovement = PlayerMovement or require("scripts/utilities/player_movement")
 	Attack = Attack or require("scripts/utilities/attack/attack")
 	DamageProfileTemplates = DamageProfileTemplates or require("scripts/settings/damage/damage_profile_templates")
+	PlayerUnitStatus = PlayerUnitStatus or require("scripts/utilities/attack/player_unit_status")
 	_run_through_t = _clock
 	_path_distance = 0
 	_path_total = MainPathQueries.is_main_path_registered() and MainPathQueries.total_path_distance() or 0
@@ -570,41 +573,63 @@ end
 -- on exit (player_character_state_pounced.lua:60-63,93-96, _netted.lua:97-99, _consumed.lua:77,
 -- _grabbed.lua:69, _mutant_charged.lua:63, _vortex_grabbed.lua:68, _warp_grabbed.lua:56; read as
 -- in minion_target_selection.lua:41). Like Testify (player_manager_testify.lua:172-181) the
--- autopilot instakills a live disabling minion. Netted only ends through a rescue
--- (player_character_state_netted.lua:230-243), so the bots are brought to the player once per
--- disable. Returns true while the player is disabled; the run-through then holds still.
-local function _free_disabled_player()
-	local player_unit = _local_player_unit()
-	local disabled = player_unit
-		and ScriptUnit.extension(player_unit, "unit_data_system"):read_component("disabled_character_state")
-	if not (disabled and disabled.is_disabled) then
-		_disabled = nil
-		return false
-	end
+-- autopilot instakills a live disabling minion. Netted, knocked down, ledge hanging and hogtied
+-- end only through an assist (PlayerUnitStatus REQUIRES_ALLIED_INTERACTION_HELP,
+-- player_unit_status.lua:34-39,108-112; Assist users _netted.lua:56, _knocked_down.lua:55,
+-- _ledge_hanging.lua:111, _hogtied.lua:37); force_assist starts and finishes that assist
+-- (assist.lua:76-109) the way the engine rescues (shout_ability.lua:282-285,
+-- training_grounds_steps.lua:4801-4803). Returns true while the local player is disabled; the
+-- run-through then holds still and brings the bots to the player once.
+local function _free_disabled_players()
+	local local_unit = _local_player_unit()
+	local local_disabled = false
+	for _, player in pairs(Managers.player:players()) do
+		local unit = player.player_unit
+		if player:unit_is_alive() then
+			local unit_data_extension = ScriptUnit.extension(unit, "unit_data_system")
+			local character_state = unit_data_extension:read_component("character_state")
+			local state = character_state.state_name
+			if state ~= "dead" and PlayerUnitStatus.is_disabled(character_state) then
+				local who = player:is_human_controlled() and "player" or "bot"
+				local record = _disables[unit]
+				if not record or record.state ~= state then
+					record = { state = state }
+					_disables[unit] = record
+					_log(string.format("%s disabled (%s)", who, state))
+				end
 
-	if not _disabled then
-		_disabled = {}
-		_log("player disabled (" .. tostring(disabled.disabling_type) .. ")")
-	end
-	local disabling_unit = disabled.disabling_unit
-	local unit_data_extension = disabling_unit and disabling_unit ~= player_unit and HEALTH_ALIVE[disabling_unit]
-		and ScriptUnit.has_extension(disabling_unit, "unit_data_system")
-	if unit_data_extension and unit_data_extension:breed() then
-		_log("killing the enemy holding the player")
-		Attack.execute(disabling_unit, DamageProfileTemplates.default, "instakill", true, "hit_world_position",
-			Unit.world_position(disabling_unit, 1))
-	end
-	if not _disabled.bots_sent then
-		_disabled.bots_sent = true
-		_log("teleporting bots to the disabled player")
-		local position = Unit.world_position(player_unit, 1)
-		for _, player in pairs(Managers.player:players()) do
-			if not player:is_human_controlled() and player:unit_is_alive() then
-				PlayerMovement.teleport(player, position)
+				local disabling_unit = unit_data_extension:read_component("disabled_character_state").disabling_unit
+				local minion_data = disabling_unit and disabling_unit ~= unit and HEALTH_ALIVE[disabling_unit]
+					and ScriptUnit.has_extension(disabling_unit, "unit_data_system")
+				if minion_data and minion_data:breed() then
+					_log("killing the enemy holding the " .. who)
+					Attack.execute(disabling_unit, DamageProfileTemplates.default, "instakill", true,
+						"hit_world_position", Unit.world_position(disabling_unit, 1))
+				end
+				if not record.forced and PlayerUnitStatus.requires_allied_interaction_help(character_state) then
+					record.forced = true
+					_log(string.format("forcing the rescue of %s (%s)", who, state))
+					unit_data_extension:write_component("assisted_state_input").force_assist = true
+				end
+				if unit == local_unit then
+					local_disabled = true
+					if not record.bots_sent then
+						record.bots_sent = true
+						_log("teleporting bots to the disabled player")
+						local position = Unit.world_position(unit, 1)
+						for _, bot in pairs(Managers.player:players()) do
+							if not bot:is_human_controlled() and bot:unit_is_alive() then
+								PlayerMovement.teleport(bot, position)
+							end
+						end
+					end
+				end
+			else
+				_disables[unit] = nil
 			end
 		end
 	end
-	return true
+	return local_disabled
 end
 
 -- Testify's teleport_players_to_main_path_point (player_manager_testify.lua:152-192) for the local
@@ -669,7 +694,13 @@ local function _run_through(dt)
 			_log(string.format("mission ended by %s (%s)", _completion_requested and "the forced completion"
 				or "the level flow", tostring(outcome)))
 			if outcome == "lost" then
-				_quit("failed: mission lost")
+				if _plan.after_end == "quit" then
+					_quit("failed: mission lost")
+				else
+					-- Leave through the end-of-round screen like a win; quitting from inside a
+					-- finished mission hung the game's shutdown.
+					_mission_lost = true
+				end
 			end
 		end
 		return
@@ -681,7 +712,7 @@ local function _run_through(dt)
 		_start_run_through()
 	end
 	_protect_players()
-	if not _free_disabled_player() then
+	if not _free_disabled_players() then
 		_advance_path(dt)
 		_teleport_blocked_bots()
 	end
@@ -792,7 +823,7 @@ local function _return_to_main_menu()
 			return
 		end
 		_log("reached the main menu")
-		_quit("returned to main menu")
+		_quit(_mission_lost and "failed: mission lost" or "returned to main menu")
 		return
 	end
 

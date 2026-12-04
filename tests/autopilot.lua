@@ -34,7 +34,7 @@ local files, echoes, quits, events, leaves, views
 local title_state, game_mode_name, player_unit, completions, solo_play_starts, solo_play_loaded
 local end_conditions, unkillable, teleports, path_total, objective_system, mechanism_calls
 local kills, menu_view, selections, writes, selection_promise
-local bots, protected, bot_teleports, disabled_state, outcome
+local bots, protected, bot_teleports, char_states, disabling, assisted, outcome
 local wallet_amounts, wallet_error, offers, purchases, purchase_promise
 
 -- A promise that already resolved (ok) or was rejected: callbacks run at once, as the game's
@@ -199,7 +199,18 @@ ScriptUnit = {
 			end,
 		}
 	end,
-	extension = function() return { read_component = function() return disabled_state end } end,
+	extension = function(unit)
+		return {
+			read_component = function(_, name)
+				if name == "character_state" then return { state_name = char_states[unit] or "walking" } end
+				return { disabling_unit = disabling[unit] }
+			end,
+			write_component = function()
+				assisted[unit] = assisted[unit] or {}
+				return assisted[unit]
+			end,
+		}
+	end,
 }
 package.preload["scripts/utilities/main_path_queries"] = function()
 	return {
@@ -219,6 +230,15 @@ package.preload["scripts/utilities/player_movement"] = function()
 end
 package.preload["scripts/utilities/attack/attack"] = function()
 	return { execute = function(unit, profile, kind) kills[#kills + 1] = { unit = unit, profile = profile, kind = kind } end }
+end
+-- PlayerUnitStatus disabled and assist-only states (player_unit_status.lua:9-39).
+package.preload["scripts/utilities/attack/player_unit_status"] = function()
+	local disabled = { pounced = true, netted = true, knocked_down = true, dead = true }
+	local assist_only = { netted = true, knocked_down = true }
+	return {
+		is_disabled = function(component) return disabled[component.state_name] end,
+		requires_allied_interaction_help = function(component) return assist_only[component.state_name] end,
+	}
 end
 package.preload["scripts/settings/damage/damage_profile_templates"] = function()
 	return { default = "default_profile" }
@@ -294,7 +314,7 @@ local function load(plan_text)
 	end_conditions, unkillable, teleports, path_total, mechanism_calls = false, nil, {}, 1000, {}
 	kills, menu_view, selections, writes = {}, new_menu_view(1), {}, {}
 	bots, protected, bot_teleports, outcome = {}, {}, {}, "won"
-	disabled_state, HEALTH_ALIVE = { is_disabled = false }, {}
+	char_states, disabling, assisted, HEALTH_ALIVE = {}, {}, {}, {}
 	selection_promise = pending()
 	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
 	offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, nil
@@ -438,7 +458,7 @@ check(#teleports == 22, "path not advanced")
 -- Pounced: the live pouncer is killed, the run holds and the bots come to the player once.
 local pouncer = {}
 HEALTH_ALIVE[pouncer] = true
-disabled_state = { is_disabled = true, disabling_type = "pounced", disabling_unit = pouncer }
+char_states[player_unit], disabling[player_unit] = "pounced", pouncer
 run(1)
 check(#kills == 1 and kills[1].unit == pouncer and kills[1].profile == "default_profile" and kills[1].kind == "instakill"
 	and has_echo("autopilot: killing the enemy holding the player"), "disabling enemy not killed")
@@ -446,21 +466,30 @@ check(has_echo("autopilot: player disabled (pounced)") and has_echo("autopilot: 
 	and teleports_to(player_unit) == 2, "bots not brought to the disabled player")
 HEALTH_ALIVE[pouncer] = nil
 run(5)
-check(#teleports == 22 and #kills == 1 and teleports_to(player_unit) == 2
-	and count(echoes, "autopilot: player disabled (pounced)") == 1, "advanced or repeated during one disable")
-disabled_state = { is_disabled = false }
+check(#teleports == 22 and #kills == 1 and teleports_to(player_unit) == 2 and not assisted[player_unit]
+	and count(echoes, "autopilot: player disabled (pounced)") == 1, "advanced, forced a rescue or repeated during one disable")
+char_states[player_unit], disabling[player_unit] = nil, nil
 run(1)
 check(#teleports == 23, "path not resumed after the disable")
--- Netted: only a rescue frees the player; the run holds, the player itself is never attacked.
+-- Netted: the rescue is forced once, the run holds, the player itself is never attacked.
 HEALTH_ALIVE[player_unit] = true
-disabled_state = { is_disabled = true, disabling_type = "netted", disabling_unit = player_unit }
+char_states[player_unit], disabling[player_unit] = "netted", player_unit
 run(30)
 check(#teleports == 23 and #kills == 1 and has_echo("autopilot: player disabled (netted)")
 	and teleports_to(player_unit) == 4, "netted player advanced, attacked or bots not sent")
-disabled_state = { is_disabled = false }
+check(assisted[player_unit] and assisted[player_unit].force_assist == true
+	and count(echoes, "autopilot: forcing the rescue of player (netted)") == 1, "netted rescue not forced once")
+-- A knocked-down bot is rescued too, while the run goes on.
+char_states[player_unit], disabling[player_unit] = nil, nil
+char_states[bots[1].player_unit] = "knocked_down"
+run(1)
+check(#teleports == 24 and has_echo("autopilot: bot disabled (knocked_down)")
+	and has_echo("autopilot: forcing the rescue of bot (knocked_down)")
+	and assisted[bots[1].player_unit].force_assist == true, "bot rescue not forced or the run held")
+char_states[bots[1].player_unit] = nil
 end_conditions = true
 run(600)
-check(#teleports == 23 and completions == 0, "kept running or completed after the level flow ended the mission")
+check(#teleports == 24 and completions == 0, "kept running or completed after the level flow ended the mission")
 mod.on_game_state_changed("exit", "GameplayStateRun")
 local flow_end = echo_index("autopilot: mission ended by the level flow (won)")
 local mission_end = echo_index("autopilot: mission ended")
@@ -516,6 +545,28 @@ end_conditions, outcome = true, "lost"
 run(1)
 check(has_echo("autopilot: mission ended by the level flow (lost)")
 	and quits == 1 and has_echo("autopilot: quitting (failed: mission lost)"), "lost mission not a failure")
+
+-- A lost run_through with after_end=main_menu leaves through the end-of-round screen and fails at
+-- the main menu instead of quitting inside the finished mission.
+load("duration_s=30\nmission_end=run_through\nafter_end=main_menu\ntimeout_s=2000")
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+run(51)
+end_conditions, outcome = true, "lost"
+run(10)
+check(has_echo("autopilot: mission ended by the level flow (lost)") and quits == 0, "lost mission quit in the mission")
+mod.on_game_state_changed("exit", "GameplayStateRun")
+mod.on_game_state_changed("enter", "StateGameScore")
+views.end_view, game_mode_name, player_unit = true, nil, nil
+run(10)
+mod.on_game_state_changed("exit", "StateGameScore")
+views.end_view = false
+run(1)
+check(count(leaves, "exit_to_main_menu") == 1 and quits == 0, "lost mission did not exit to the main menu")
+views.main_menu_view = true
+run(6)
+check(quits == 1 and has_echo("autopilot: quitting (failed: mission lost)"), "lost mission did not fail at the main menu")
 
 -- stop_at=hub: the main menu continue boots the hub, the run dwells duration_s there and quits.
 load("stop_at=hub\nduration_s=30\ntimeout_s=1000")
