@@ -9,8 +9,9 @@ Usage: tools/autopilot.sh [options]
 
   --timeout S            quit the game S seconds after the mod loads, whatever it is doing (default 1200)
   --stop-at X            main_menu: quit once the main menu has settled; mission: start the SoloPlay
-                         mission from the main menu; hub: start the Mourningstar locally from the
-                         main menu, run the hub checks there and quit (default mission)
+                         mission from the main menu; hub: continue from the main menu like its Play
+                         button, run the hub checks in the hub and quit; hub_mission: run the hub
+                         checks, then start the SoloPlay mission from the hub (default mission)
   --duration S           seconds in the mission, after it settles, before the mission end action
                          (default 600; not used with --stop-at hub)
   --mission-end X        quit: quit the game; complete: win the mission; run_through: teleport the
@@ -94,8 +95,8 @@ fi
 
 [[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout takes whole seconds"
 [[ "$duration" =~ ^[0-9]+$ ]] || die "--duration takes whole seconds"
-[[ "$stop_at" == main_menu || "$stop_at" == mission || "$stop_at" == hub ]] ||
-	die "--stop-at takes main_menu, mission or hub"
+[[ "$stop_at" == main_menu || "$stop_at" == mission || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--stop-at takes main_menu, mission, hub or hub_mission"
 [[ "$mission_end" == quit || "$mission_end" == complete || "$mission_end" == run_through ]] ||
 	die "--mission-end takes quit, complete or run_through"
 [[ "$after_end" == quit || "$after_end" == main_menu ]] || die "--after-end takes quit or main_menu"
