@@ -26,7 +26,10 @@
 -- small_metal_pickup.lua:12, Unit.get_data "pickup_type" pickup_unit_template.lua:48,
 -- MissionBoardService.has_cached_progression_data/get_block_reason mission_board_service.lua:178,346,
 -- PlayerProgressionUnlocks player_progression_unlocks.lua:5-8, UIManager.open_view/close_view
--- ui_manager.lua:591,643)
+-- ui_manager.lua:591,643, ClassSelectionView._character_create class_selection_view.lua:28,
+-- CharacterAppearanceView._pages/_character_create_promise character_appearance_view.lua:82,110,171,
+-- CharacterCreate.archetype_options/set_archetype/set_name/set_companion_name/completed/failed
+-- character_create.lua:1030,868,1271,1279,1440,1444)
 -- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
@@ -46,6 +49,24 @@ local kills, menu_view, selections, writes, selection_promise
 local bots, protected, bot_teleports, char_states, disabling, assisted, outcome
 local wallet_amounts, wallet_error, offers, purchases, purchase_promise
 local pickup_system, picked_by, journey_ready, blocked, block_queries, opened, closed, vendor_activates
+local class_view, appearance_view, event_args
+
+-- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
+-- upload's promise would (character_create.lua:1448-1463).
+local function new_character_create()
+	local archetypes = {}
+	for i, name in ipairs({ "veteran", "zealot", "psyker", "ogryn", "adamant", "broker", "cryptic" }) do
+		archetypes[i] = { name = name }
+	end
+	return {
+		archetype_options = function() return archetypes end,
+		set_archetype = function(self, archetype) self.archetype = archetype.name end,
+		set_name = function(self, name) self.name = name end,
+		set_companion_name = function(self, name) self.companion_name = name end,
+		completed = function(self) return self.done end,
+		failed = function(self) return self.fail end,
+	}
+end
 
 -- A pickup system with one spawned pickup unit per name; despawn_pickup removes the unit from
 -- _spawned_pickups as the game does, so iterating the live list would skip units.
@@ -319,6 +340,8 @@ Managers = {
 		view_active = function(_, name) return views[name] == true end,
 		view_instance = function(_, name)
 			if name == "main_menu_view" then return menu_view end
+			if name == "class_selection_view" then return class_view end
+			if name == "character_appearance_view" then return appearance_view end
 			return name == "title_view" and { _parent = { state = function() return title_state end } } or nil
 		end,
 		open_view = function(_, name, _, _, _, _, context)
@@ -331,7 +354,10 @@ Managers = {
 			views[name] = false
 		end,
 	},
-	event = { trigger = function(_, name) events[#events + 1] = name end },
+	event = { trigger = function(_, name, ...)
+		events[#events + 1] = name
+		event_args[#events] = { ... }
+	end },
 	player = {
 		local_player = function()
 			return { player_unit = player_unit, profile = function() return { current_level = 12 } end }
@@ -397,7 +423,8 @@ Managers = {
 
 local function load(plan_text)
 	files = { [PLAN_PATH] = plan_text }
-	echoes, quits, events, leaves, views = {}, 0, {}, {}, {}
+	echoes, quits, events, event_args, leaves, views = {}, 0, {}, {}, {}, {}
+	class_view, appearance_view = nil, nil
 	title_state, game_mode_name, player_unit = nil, nil, nil
 	completions, solo_play_starts, solo_play_loaded, solo_play_can_start = 0, 0, true, true
 	end_conditions, unkillable, teleports, path_total, mechanism_calls = false, nil, {}, 1000, {}
@@ -463,6 +490,10 @@ load("select_operative=2\n")
 check(has_echo("invulnerable=false, select_operative=2)"), "select_operative not parsed")
 load("select_operative=0\n")
 check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
+load("create_operative=ogryn\n")
+check(has_echo("invulnerable=false, create_operative=ogryn)"), "create_operative not parsed")
+load("create_operative=space_marine\n")
+check(has_echo("autopilot: invalid create_operative 'space_marine', using nil"), "invalid archetype not reported")
 
 -- Title: continue only while StateTitle is idle, never after StateTitle exited.
 load("timeout_s=1000")
@@ -971,6 +1002,103 @@ check(#purchases == 1 and solo_play_starts == 0, "SoloPlay started before the pu
 purchase_promise.on_done({ items = { {} } })
 run(3)
 check(solo_play_starts == 1, "SoloPlay not started after the purchase")
+
+-- create_operative with stop_at=hub: after the main menu's state echo the creator opens like the
+-- create button; the archetype is set at the class selection, the name once the appearance view
+-- has randomized the operative, and the last continue skips the onboarding. Once the game leaves
+-- the main menu by itself, the hub run goes on as after the Play button.
+load("stop_at=hub\ncreate_operative=zealot\ntimeout_s=1000")
+local creator = new_character_create()
+views.main_menu_view = true
+run(6)
+local creating = echo_index("autopilot: creating operative archetype=zealot")
+local state_echo = echo_index("autopilot: operative level=1 gear=2")
+check(creating and state_echo and creating > state_echo, "creation not started after the state echo")
+check(count(events, "event_create_new_character_start") == 1 and count(events, "event_state_main_menu_continue") == 0,
+	"creator not opened like the create button, or the main menu continued")
+views.main_menu_view, views.class_selection_view, class_view = false, true, { _character_create = creator }
+run(1)
+check(creator.archetype == "zealot" and events[#events] == "event_create_new_character_continue"
+	and #event_args[#events] == 0, "archetype not set before the class selection's continue")
+views.class_selection_view, views.character_appearance_view = false, true
+appearance_view = { _character_create_promise = {} }
+run(5)
+check(creator.name == nil and count(events, "event_create_new_character_continue") == 1,
+	"named or continued before the appearance view randomized the operative")
+appearance_view = { _pages = {} }
+run(1)
+check(creator.name == "Autopilot" and creator.companion_name == "Autopilot", "operative not named")
+check(count(events, "event_create_new_character_continue") == 2 and event_args[#events][1] == true,
+	"last continue did not skip the onboarding")
+run(30)
+check(not has_echo("created operative") and quits == 0, "reported before the upload result")
+creator.done = true
+run(1)
+check(has_echo("autopilot: created operative archetype=zealot") and quits == 0, "created operative not reported")
+mod.on_game_state_changed("exit", "StateMainMenu")
+for _, state in ipairs({ "StateLoading", "StateGameplay", "GameplayStateInit", "GameplayStateRun" }) do
+	mod.on_game_state_changed("enter", state)
+end
+views.character_appearance_view, game_mode_name, player_unit, menu_view = false, "hub", {}, nil
+run(1)
+check(has_echo("autopilot: continuing to the hub") and has_echo("autopilot: hub reached") and quits == 0
+	and count(events, "event_state_main_menu_continue") == 0 and solo_play_starts == 0, "hub not reached after the creation")
+
+-- stop_at=main_menu: the game can leave the main menu in the update that took the upload result;
+-- the creation is still reported and the run quits.
+load("stop_at=main_menu\ncreate_operative=ogryn\ntimeout_s=1000")
+creator = new_character_create()
+views.main_menu_view = true
+run(6)
+views.main_menu_view, views.class_selection_view, class_view = false, true, { _character_create = creator }
+run(1)
+views.class_selection_view, views.character_appearance_view, appearance_view = false, true, { _pages = {} }
+run(1)
+creator.done = true
+mod.on_game_state_changed("exit", "StateMainMenu")
+check(has_echo("autopilot: created operative archetype=ogryn") and quits == 1
+	and has_echo("autopilot: quitting (operative created)"), "stop_at=main_menu did not quit after the creation")
+
+-- A rejected upload fails the run.
+load("stop_at=hub\ncreate_operative=psyker\ntimeout_s=1000")
+creator = new_character_create()
+views.main_menu_view = true
+run(6)
+views.main_menu_view, views.class_selection_view, class_view = false, true, { _character_create = creator }
+run(1)
+views.class_selection_view, views.character_appearance_view, appearance_view = false, true, { _pages = {} }
+run(1)
+creator.done, creator.fail = true, true
+run(1)
+check(quits == 1 and has_echo("autopilot: operative creation failed (upload rejected)")
+	and has_echo("autopilot: quitting (failed: operative creation failed (upload rejected))"), "rejected upload not a failure")
+
+-- A creator that never opens fails the run after CREATE_STEP_S.
+load("stop_at=hub\ncreate_operative=veteran\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+views.main_menu_view = false
+run(59)
+check(quits == 0, "creation given up before 60 s")
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: operative creation failed (class selection not open after 60 s))"),
+	"creator that never opened not a failure")
+
+-- Without any operative the game opens the creator by itself; the creation runs without the
+-- create button's event.
+load("stop_at=hub\ncreate_operative=cryptic\ntimeout_s=1000")
+creator = new_character_create()
+views.class_selection_view, class_view = true, { _character_create = creator }
+run(2)
+check(has_echo("autopilot: creating operative archetype=cryptic") and creator.archetype == "cryptic"
+	and count(events, "event_create_new_character_start") == 0, "creator the game opened not used")
+
+-- stop_at=mission cannot follow a creation: the run fails before creating.
+load("create_operative=veteran\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+check(quits == 1 and has_echo("autopilot: quitting (failed: create_operative needs stop_at main_menu, hub or hub_mission)")
+	and #events == 0 and solo_play_starts == 0, "create_operative with stop_at=mission not refused")
 
 -- Timeout quits from any state.
 load("timeout_s=50")

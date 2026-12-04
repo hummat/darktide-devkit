@@ -75,6 +75,7 @@ tools/autopilot.sh --mods autopilot,SoloPlay --set scenarios=a,b
 | `--invulnerable` | `invulnerable` | `false` | Makes the local player invulnerable once the mission has settled. |
 | `--select-operative N` | `select_operative` | unset | Selects the Nth operative of the main menu list (from 1) once the menu settles, so the continue saves that selection. With `--stop-at main_menu` the mod saves the selection itself and quits once the save has resolved. Every settled main menu logs `main menu operative <n> of <count>`, then `wallet credits=<n> marks=<n> plasteel=<n> diamantine=<n>` (`?` for a missing currency, `wallet unavailable (<reason>)` when the read fails or takes over 10 s) and `operative level=<n> gear=<n>`. |
 | `--buy-offer credits` | `buy_offer` | unset | At the main menu (with `--stop-at hub`, in the hub), after the state echo and any operative selection, buys the first active offer of the personal credits store that the credits balance covers, and logs `bought offer <n> of <count> price=<amount> credits; items=<k>` or `purchase failed (<reason>)`. A bought offer is followed by a second wallet echo. The continue waits for the purchase; with `--stop-at main_menu` the run quits after it, with a `failed:` reason when it failed. |
+| `--create-operative ARCHETYPE` | `create_operative` | unset | Once the main menu has settled (after its state echo, before anything else; also when the game opens the creator by itself because the account has no operative), creates one operative of `veteran`, `zealot`, `psyker`, `ogryn`, `adamant`, `broker` or `cryptic` through the game's own creator: it opens the class selection like the create button, picks the archetype, lets the appearance view randomize appearance, personality and backstory as it does on entry, names the operative (and an adamant's companion) `Autopilot` and finishes with the final popup's skip-prologue choice, so the game uploads the operative, selects it, skips the onboarding story and leaves the main menu for the hub. Logs `creating operative archetype=<a>`, `created operative archetype=<a>` once the upload returned the profile, or `operative creation failed (<reason>)` when the upload is rejected or a step (class selection opening, appearance view ready, upload result, leaving the main menu) takes over 60 s, and then fails the run. After the creation, `--stop-at main_menu` quits (`operative created`) once the game left the main menu, so the selection and the skipped prologue are saved; `hub` and `hub_mission` log `continuing to the hub` and go on as after the Play button, so the hub's wallet and `operative level=` echo show the new operative (and `--after-end main_menu` its `main menu operative <n> of <count>`). The runner refuses it with `--stop-at mission`, with `--select-operative`, and with `--buy-offer` under `--stop-at main_menu` (with `hub`, the purchase runs in the hub for the new operative). |
 | `--set KEY=VALUE` | any | | Extra keys for other mods, read with `get_mod("autopilot").plan_value(KEY)`. |
 
 `--mods a,b,c` replaces the user-mod lines of `mods/mod_load_order.txt` for one run and restores
@@ -82,10 +83,11 @@ the file byte for byte afterwards. `--pre-launch CMD` runs `bash -c CMD` right b
 and aborts on failure. `--on-start CMD` runs once a `Darktide.exe` process exists, with its pid in
 `AUTOPILOT_GAME_PID`, and kills the game if CMD fails. The runner exits 0 when the game quit on its
 own for a reason other than the timeout; quit reasons starting with `failed:` (SoloPlay missing, the
-hub run leaving its path or failing a hub check, a missing operative, a rejected selection save or a
-failed purchase) make it exit 1. A game still running 90 s after the mod's quit is killed (`game
-still running 90 s after quitting; killed (native shutdown hang)`); the exit status still follows the
-quit reason. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game and console-log directories.
+hub run leaving its path or failing a hub check, a missing operative, a rejected selection save, a
+failed purchase or a failed operative creation) make it exit 1. A game still running 90 s after the
+mod's quit is killed (`game still running 90 s after quitting; killed (native shutdown hang)`); the
+exit status still follows the quit reason. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game
+and console-log directories.
 
 `--manual` launches a session someone plays: the runner writes no plan (and removes a stale one, so
 the autopilot mod stays idle), the load order need not list autopilot, and the game is never killed

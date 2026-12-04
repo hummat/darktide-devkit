@@ -23,6 +23,11 @@ Usage: tools/autopilot.sh [options]
                          with --stop-at main_menu, write the selection and quit once it resolved
   --buy-offer credits    at the main menu, buy the first active credits-store offer the credits cover;
                          the continue (or the --stop-at main_menu quit) waits for the purchase
+  --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
+                         zealot, psyker, ogryn, adamant, broker, cryptic) through the game's creator,
+                         named Autopilot, prologue skipped; the game then selects it and goes to the
+                         hub. Needs --stop-at main_menu (quit once it left the main menu), hub or
+                         hub_mission; not with --select-operative, nor --buy-offer at the main menu
   --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
   --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
                          (default: the installed order)
@@ -55,6 +60,7 @@ after_end=quit
 invulnerable=false
 select_operative=""
 buy_offer=""
+create_operative=""
 extra_keys=()
 mods=""
 pre_launch=""
@@ -70,7 +76,7 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --set) plan_options+=("$1") ;;&
+		--buy-offer | --create-operative | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -79,6 +85,7 @@ while [[ $# -gt 0 ]]; do
 	--invulnerable) invulnerable=true; shift ;;
 	--select-operative) select_operative="$2"; shift 2 ;;
 	--buy-offer) buy_offer="$2"; shift 2 ;;
+	--create-operative) create_operative="$2"; shift 2 ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
@@ -102,6 +109,16 @@ fi
 [[ "$after_end" == quit || "$after_end" == main_menu ]] || die "--after-end takes quit or main_menu"
 [[ -z "$select_operative" || "$select_operative" =~ ^[1-9][0-9]*$ ]] || die "--select-operative takes a number from 1"
 [[ -z "$buy_offer" || "$buy_offer" == credits ]] || die "--buy-offer takes credits"
+if [[ -n "$create_operative" ]]; then
+	[[ "$create_operative" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)$ ]] ||
+		die "--create-operative takes veteran, zealot, psyker, ogryn, adamant, broker or cryptic"
+	# After the creation the game selects the new operative and leaves the main menu by itself, so
+	# nothing else can act at the main menu and no SoloPlay mission can start there.
+	[[ "$stop_at" != mission ]] || die "--create-operative needs --stop-at main_menu, hub or hub_mission"
+	[[ -z "$select_operative" ]] || die "--create-operative selects the new operative; drop --select-operative"
+	[[ -z "$buy_offer" || "$stop_at" != main_menu ]] ||
+		die "--create-operative leaves the main menu before --buy-offer could buy there; use --stop-at hub"
+fi
 for entry in "${extra_keys[@]}"; do
 	# The mod reads one key=value per line with keys of letters, digits and underscores.
 	[[ "$entry" == *=* && "${entry%%=*}" =~ ^[A-Za-z0-9_]+$ && "$entry" != *$'\n'* ]] \
@@ -190,6 +207,7 @@ else
 			"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
 		[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
+		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
 		for entry in "${extra_keys[@]}"; do
 			printf '%s\n' "$entry"
 		done

@@ -34,8 +34,13 @@ local HUB_JOURNEY_WAIT_S = 30 -- for the journey data once the player stands in 
 local HUB_VIEW_WAIT_S = 10 -- for a facility view to become active
 local HUB_VIEW_SHOWN_S = 5 -- the credits vendor view stays open this long
 local HUB_FACILITY_SHOWN_S = 3 -- every other unlocked facility view stays open this long
+-- create_operative: the name the creator gets; within every archetype's name_input.max_length (18)
+-- and adamant's companion_name_input.max_length (15) (settings/archetype/archetypes/*_archetype.lua).
+local OPERATIVE_NAME = "Autopilot"
+local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
+	"create_operative",
 }
 -- Keys without a default: a whole number from 1, or unset.
 local PLAN_OPTIONAL_COUNTS = { select_operative = true }
@@ -52,6 +57,10 @@ local PLAN_CHOICES = {
 	mission_end = { quit = true, complete = true, run_through = true },
 	after_end = { quit = true, main_menu = true },
 	buy_offer = { credits = true }, -- no default: unset buys nothing
+	-- No default: unset creates nothing. Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22
+	-- names each archetype after its settings file).
+	create_operative = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
+		cryptic = true },
 }
 -- Wallet currencies in the echo (wallet_settings.lua:5-70; credits and marks in purchase_item).
 local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
@@ -103,6 +112,10 @@ local _hub_failure -- the first failed hub check, the run's quit reason after "f
 local _hub_views -- views the hub checks open in turn, the credits vendor first
 local _hub_view_index -- position in _hub_views of the view being opened or shown
 local _materials_collected -- run_through: the level's material pickups were collected
+-- create_operative: nil, then "class_selection", "appearance", "upload", "leaving", "done"
+local _create_step
+local _create_step_t
+local _character_create -- the creator's CharacterCreate, read for the upload result
 
 local function _log(message)
 	mod:echo("autopilot: " .. message)
@@ -400,6 +413,108 @@ local function _purchase_done()
 	return true
 end
 
+local function _create_failed(reason)
+	_log("operative creation failed (" .. reason .. ")")
+	_quit("failed: operative creation failed (" .. reason .. ")")
+end
+
+local function _next_create_step(step)
+	_create_step, _create_step_t = step, _clock
+end
+
+-- The current creation step has not moved on: after CREATE_STEP_S the creation fails.
+local function _create_step_waiting(what)
+	if _clock - _create_step_t >= CREATE_STEP_S then
+		_create_failed(string.format("%s after %d s", what, CREATE_STEP_S))
+	end
+end
+
+-- Opens the operative creator like the main menu's create button (main_menu_view.lua:789-796):
+-- event_create_new_character_start makes StateMainMenu create its CharacterCreate and open the
+-- first of _character_create_state_views, class_selection_view (state_main_menu.lua:144-146,
+-- :249-266). Without any operative StateMainMenu opens it by itself (:43-51), so open_creator is false.
+local function _start_create(open_creator)
+	-- After the creation the game leaves the main menu by itself; it cannot start SoloPlay there.
+	if _plan.stop_at == "mission" then
+		_quit("failed: create_operative needs stop_at main_menu, hub or hub_mission")
+		return
+	end
+
+	_log("creating operative archetype=" .. _plan.create_operative)
+	_next_create_step("class_selection")
+	if open_creator then
+		Managers.event:trigger("event_create_new_character_start")
+	end
+end
+
+-- Walks the creator's views as their continue buttons do, setting the CharacterCreate state each
+-- view sets:
+-- class_selection: the archetype, as ClassSelectionView._on_archetype_pressed does
+--   (class_selection_view.lua:590-598, CharacterCreate.archetype_options/set_archetype
+--   character_create.lua:1030,868-902; the view's CharacterCreate is its context's, :28); then
+--   event_create_new_character_continue opens character_appearance_view (state_main_menu.lua:148-150,
+--   :321-323, :400-427). The DLC reconciliation of the view's continue (:216-259) is skipped.
+-- appearance: the view randomizes appearance preset and personality and resets the backstory as it
+--   enters (character_appearance_view.lua:81-213; _pages and the cleared _character_create_promise
+--   mark that done, :110,171). The name is set as the name input does (character_create.lua:1271-1283,
+--   companion name only for an archetype with a companion). The final popup's skip-prologue choice
+--   (character_appearance_view.lua:2884-2891) then continues with skip_onboarding, which uploads
+--   (state_main_menu.lua:321-331, CharacterCreate.upload_profile character_create.lua:1448-1463).
+-- upload: StateMainMenu.update hands the result to _on_profile_create_completed (state_main_menu.lua:537-546),
+--   read here through completed/failed (character_create.lua:1440-1446). That selects the new operative,
+--   skips the onboarding story and starts the game (:333-386, _start_game_or_onboarding :156-174).
+-- leaving: on_game_state_changed takes over once StateMainMenu exits.
+local function _run_create()
+	if _create_step == "class_selection" then
+		local view = _view_active("class_selection_view") and Managers.ui:view_instance("class_selection_view")
+		if not view then
+			_create_step_waiting("class selection not open")
+			return
+		end
+
+		local character_create = view._character_create
+		local archetype
+		for _, option in ipairs(character_create:archetype_options()) do
+			if option.name == _plan.create_operative then
+				archetype = option
+			end
+		end
+		if not archetype then
+			_create_failed("archetype " .. _plan.create_operative .. " not offered")
+			return
+		end
+
+		character_create:set_archetype(archetype)
+		_character_create = character_create
+		_next_create_step("appearance")
+		Managers.event:trigger("event_create_new_character_continue")
+	elseif _create_step == "appearance" then
+		local view = _view_active("character_appearance_view") and Managers.ui:view_instance("character_appearance_view")
+		if not (view and view._pages and not view._character_create_promise) then
+			_create_step_waiting("appearance not ready")
+			return
+		end
+
+		_character_create:set_name(OPERATIVE_NAME)
+		_character_create:set_companion_name(OPERATIVE_NAME)
+		_next_create_step("upload")
+		Managers.event:trigger("event_create_new_character_continue", true)
+	elseif _create_step == "upload" then
+		if not _character_create:completed() then
+			_create_step_waiting("no upload result")
+			return
+		elseif _character_create:failed() then
+			_create_failed("upload rejected")
+			return
+		end
+
+		_log("created operative archetype=" .. _plan.create_operative)
+		_next_create_step("leaving")
+	elseif _create_step == "leaving" then
+		_create_step_waiting("main menu not left")
+	end
+end
+
 local function _drive_menus()
 	if _view_active("title_view") then
 		if not _menu_action_due() or _title_state() ~= "idle" then
@@ -409,12 +524,18 @@ local function _drive_menus()
 		_last_menu_action_t = _clock
 		_log("continuing past the title screen")
 		Managers.event:trigger("event_state_title_continue")
+	elseif _plan.create_operative and not _create_step and _view_active("class_selection_view") then
+		_start_create(false)
 	elseif _main_menu_settled() then
 		if not _operative_reported then
 			_report_operative()
 			_start_state_report()
 		end
 		if not _state_report_done() then
+			return
+		end
+		if _plan.create_operative and not _create_step then
+			_start_create(true)
 			return
 		end
 		if _plan.select_operative and not _operative_selected then
@@ -1033,6 +1154,8 @@ function mod.update(dt)
 		_return_to_main_menu()
 	elseif _hub_phase then
 		_run_hub()
+	elseif _create_step and _create_step ~= "done" then
+		_run_create()
 	elseif _mission_start_t then
 		return -- the mission runs in the GameplayStateRun.update hook
 	elseif _in_mission() then
@@ -1048,6 +1171,30 @@ function mod.on_game_state_changed(status, state)
 		_state_title_exited = status == "exit"
 	elseif state == "StateGameScore" then
 		_in_game_score = status == "enter"
+	end
+
+	-- The created operative is selected and the game leaves the main menu by itself, to the hub
+	-- through find_available_session (state_main_menu.lua:493-498, :567-580): stop_at=main_menu ends
+	-- here, hub and hub_mission run the hub checks as after the Play button. With backend answers
+	-- that resolve at once StateMainMenu can leave in the update that took the upload result
+	-- (:537-580), before _run_create saw it, so the upload step is read here first.
+	if _plan and not _finished and status == "exit" and state == "StateMainMenu"
+		and (_create_step == "upload" or _create_step == "leaving") then
+		if _create_step == "upload" then
+			_run_create()
+		end
+		if _create_step ~= "leaving" then
+			return
+		end
+
+		_create_step = "done"
+		if _plan.stop_at == "main_menu" then
+			_quit("operative created")
+		else
+			_hub_phase = "launching"
+			_log("continuing to the hub")
+		end
+		return
 	end
 
 	-- Between the main menu and the end of the hub checks only loading and gameplay states belong
