@@ -68,7 +68,7 @@ tools/autopilot.sh --mods autopilot,SoloPlay --set scenarios=a,b
 | Option | Plan key | Default | Effect |
 | --- | --- | --- | --- |
 | `--timeout S` | `timeout_s` | 1200 | Quit S seconds after the mod loads, whatever the game is doing. The runner kills the game 300 s later. |
-| `--stop-at main_menu\|mission\|hub` | `stop_at` | `mission` | `main_menu` quits once the main menu has settled and never starts a mission. `hub` (experimental) starts the Mourningstar locally instead of a SoloPlay mission and runs the hub checks once the player stands there: it waits up to 30 s for the mission board's journey data (`hub journey data missing` if it never comes), logs `hub facility <view> unlocked` or `hub facility <view> blocked (<reason key>)` for the credits vendor, crafting, contracts and cosmetics vendor, logs the wallet (and buys with `--buy-offer credits`), opens the credits vendor as its hub interaction does (`hub view credits_vendor_background_view opened`, or `failed (<reason>)`), closes it after 5 s and quits with `hub checks done`, or applies `--after-end main_menu`. A failed purchase quits with `failed: purchase failed (<reason>)`; a game state off the loading-to-gameplay path, such as `StateError`, ends the run. |
+| `--stop-at main_menu\|mission\|hub` | `stop_at` | `mission` | `main_menu` quits once the main menu has settled and never starts a mission. `hub` (experimental) starts the Mourningstar locally instead of a SoloPlay mission and runs the hub checks once the player stands there: it waits up to 30 s for the mission board's journey data (`hub journey data missing` if it never comes), logs `hub facility <view> unlocked` or `hub facility <view> blocked (<reason key>)` for the credits vendor, crafting, contracts and cosmetics vendor, logs the wallet (and buys with `--buy-offer credits`), opens the credits vendor as its hub interaction does (`hub view credits_vendor_background_view opened`, or `failed (<reason>)`), closes it after 5 s and quits with `hub checks done`, or applies `--after-end main_menu`. Blocked facilities are only reported; missing journey data, a failed purchase or a vendor view that does not open let the remaining checks run and then quit with the first failure: `failed: hub journey data missing`, `failed: purchase failed (<reason>)` or `failed: hub view credits_vendor_background_view (<reason>)`. A game state off the loading-to-gameplay path, such as `StateError`, ends the run. |
 | `--duration S` | `duration_s` | 600 | Seconds in the mission, counted from 20 s after the player spawns, before the mission end action. Not used with `--stop-at hub`. |
 | `--mission-end quit\|complete\|run_through` | `mission_end` | `quit` | `complete` wins the mission through the game mode instead of quitting. `run_through` makes every player, bots included (also respawned ones), invulnerable and unkillable and teleports the player along the main path at 2 units/s, as the game's Testify run-through does, so the level flow ends the mission. When it starts it collects every plasteel and diamantine pickup of the level for the player, as picking them up does, and logs `collected materials plasteel=<pickups> diamantine=<pickups>`. For every disabled player or bot a live disabling enemy is killed, and states that end only through a rescue (netted, knocked down, ledge hanging, hogtied) get the game's forced rescue; while the player is disabled the run holds and the bots are teleported to the player once. Objectives stalled for 30 s are finished by the autopilot, and only if the mission still has not ended 180 s after the path end is it completed by force (logged as `forced`). The end is logged as `mission ended by the level flow (<outcome>)`, followed by `mission materials plasteel=<pickups> diamantine=<pickups>` from the mission's own count; a lost mission quits with `failed: mission lost`, with `--after-end main_menu` only after returning to the main menu. |
 | `--after-end quit\|main_menu` | `after_end` | `quit` | `main_menu` exits to the main menu after the end-of-round screen (or the hub checks), then quits. |
@@ -82,10 +82,16 @@ the file byte for byte afterwards. `--pre-launch CMD` runs `bash -c CMD` right b
 and aborts on failure. `--on-start CMD` runs once a `Darktide.exe` process exists, with its pid in
 `AUTOPILOT_GAME_PID`, and kills the game if CMD fails. The runner exits 0 when the game quit on its
 own for a reason other than the timeout; quit reasons starting with `failed:` (SoloPlay missing, the
-hub run leaving its path, a missing operative, a rejected selection save or a failed purchase) make
-it exit 1. A game still running 90 s after the mod's quit is killed (`game still running 90 s after
-quitting; killed (native shutdown hang)`); the exit status still follows the quit reason.
-`DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game and console-log directories.
+hub run leaving its path or failing a hub check, a missing operative, a rejected selection save or a
+failed purchase) make it exit 1. A game still running 90 s after the mod's quit is killed (`game
+still running 90 s after quitting; killed (native shutdown hang)`); the exit status still follows the
+quit reason. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game and console-log directories.
+
+`--manual` launches a session someone plays: the runner writes no plan (and removes a stale one, so
+the autopilot mod stays idle), the load order need not list autopilot, and the game is never killed
+for the timeout or a quit hang. `--mods`, `--pre-launch` and `--on-start` work as above; every
+option that only feeds the plan is rejected. The runner waits until the game exits, prints the same
+summary and `AUTOPILOT_LOG=` line, and exits 0 when the console log has `[Log end]`, else 1.
 
 Other mods can read the run state through `get_mod("autopilot")`: `is_active()`,
 `plan_value(key)` and `mission_elapsed_s()` (seconds since the mission settled, nil outside a

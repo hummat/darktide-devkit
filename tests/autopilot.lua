@@ -742,7 +742,8 @@ check(#closed == 1 and closed[1] == "credits_vendor_background_view", "vendor no
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "hub checks did not quit")
 
--- Missing journey data and a vendor that never opens are reported; the checks still finish.
+-- Missing journey data and a vendor that never opens are reported; the checks still finish and
+-- the run fails with the first failure.
 load("stop_at=hub\ntimeout_s=1000")
 vendor_activates = false
 views.main_menu_view = true
@@ -754,14 +755,32 @@ check(not has_echo("hub journey data missing"), "journey data given up before 30
 run(1)
 check(has_echo("autopilot: hub journey data missing") and #block_queries == 0, "missing journey data not reported")
 run(1)
-check(#opened == 1 and #purchases == 0, "vendor not opened or bought without buy_offer")
+check(#opened == 1 and #purchases == 0 and quits == 0, "vendor not opened, or bought without buy_offer")
 run(10)
 check(has_echo("autopilot: hub view credits_vendor_background_view failed (not active after 10 s)"),
 	"vendor open failure not reported")
 run(1)
-check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "hub checks did not quit")
+check(quits == 1 and has_echo("autopilot: quitting (failed: hub journey data missing)"),
+	"hub run did not fail with the first failure")
 
--- A failed hub purchase fails the run.
+-- A vendor view that never opens fails the run; blocked facilities alone do not.
+load("stop_at=hub\nafter_end=main_menu\ntimeout_s=1000")
+vendor_activates, journey_ready, blocked = false, true, { armoury = "loc_narrative_unknown_lock_reason" }
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(3)
+check(#opened == 1 and quits == 0, "vendor not opened")
+run(9)
+check(not has_echo("hub view credits_vendor_background_view failed"), "vendor given up before 10 s")
+run(1)
+check(has_echo("autopilot: hub view credits_vendor_background_view failed (not active after 10 s)") and quits == 0,
+	"vendor failure not reported")
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: hub view credits_vendor_background_view (not active "
+	.. "after 10 s))") and count(leaves, "exit_to_main_menu") == 0, "vendor failure did not fail the run")
+
+-- A failed hub purchase is reported, the vendor still opens, and the run fails with the purchase.
 load("stop_at=hub\nbuy_offer=credits\ntimeout_s=1000")
 offers = { credits_offer("active", 5000) }
 journey_ready = true
@@ -769,8 +788,11 @@ views.main_menu_view = true
 run(6)
 views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
 run(4)
-check(quits == 1 and has_echo("autopilot: quitting (failed: purchase failed (no affordable active offer of 1))")
-	and #opened == 0, "failed hub purchase not a failure")
+check(has_echo("autopilot: purchase failed (no affordable active offer of 1)") and #opened == 1 and quits == 0,
+	"failed hub purchase not reported, or the vendor skipped")
+run(7)
+check(quits == 1 and has_echo("autopilot: quitting (failed: purchase failed (no affordable active offer of 1))"),
+	"failed hub purchase not a failure")
 
 -- stop_at=hub ends the run on StateError instead of waiting for the timeout.
 load("stop_at=hub\ntimeout_s=1000")

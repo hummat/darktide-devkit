@@ -28,10 +28,14 @@ Usage: tools/autopilot.sh [options]
   --pre-launch CMD       run bash -c CMD right before launching; nonzero aborts the launch
   --on-start CMD         run bash -c CMD once Darktide.exe runs, with its pid in AUTOPILOT_GAME_PID;
                          nonzero kills the game
+  --manual               a session someone plays: no plan file (a stale one is removed), the load
+                         order need not list autopilot, no timeout or quit-hang kill; waits until the
+                         game exits. Takes only --mods, --pre-launch and --on-start.
 
 Mission and difficulty come from the current SoloPlay settings. The load order must list
-autopilot. The last output line is AUTOPILOT_LOG=<console log>. Exit status 0 when the game quit
-on its own for a reason other than the timeout or a reason starting with "failed:".
+autopilot (except with --manual). The last output line is AUTOPILOT_LOG=<console log>. Exit status 0
+when the game quit on its own for a reason other than the timeout or a reason starting with
+"failed:"; with --manual, when the console log ends with [Log end].
 EOF
 }
 
@@ -54,6 +58,8 @@ extra_keys=()
 mods=""
 pre_launch=""
 on_start=""
+manual=false
+plan_options=()
 
 die() {
 	echo "$1" >&2
@@ -62,6 +68,8 @@ die() {
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
+		--buy-offer | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -74,10 +82,15 @@ while [[ $# -gt 0 ]]; do
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
 	--on-start) on_start="$2"; shift 2 ;;
+	--manual) manual=true; shift ;;
 	-h | --help) usage; exit 0 ;;
 	*) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
 	esac
 done
+
+if [[ "$manual" == true && ${#plan_options[@]} -gt 0 ]]; then
+	die "--manual writes no plan; drop ${plan_options[*]}"
+fi
 
 [[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout takes whole seconds"
 [[ "$duration" =~ ^[0-9]+$ ]] || die "--duration takes whole seconds"
@@ -122,19 +135,21 @@ if game_running; then
 fi
 
 [[ -f "$LOAD_ORDER_FILE" ]] || { echo "$LOAD_ORDER_FILE not found" >&2; exit 1; }
-if [[ -n "$mods" ]]; then
-	[[ ",$mods," == *,autopilot,* ]] || die "--mods must list autopilot"
-elif ! awk '!/^[[:space:]]*(--|$)/ && $1 == "autopilot" { found = 1 } END { exit !found }' "$LOAD_ORDER_FILE"; then
-	echo "$LOAD_ORDER_FILE does not list autopilot; add it or pass --mods" >&2
-	exit 1
-fi
+if [[ "$manual" == false ]]; then
+	if [[ -n "$mods" ]]; then
+		[[ ",$mods," == *,autopilot,* ]] || die "--mods must list autopilot"
+	elif ! awk '!/^[[:space:]]*(--|$)/ && $1 == "autopilot" { found = 1 } END { exit !found }' "$LOAD_ORDER_FILE"; then
+		echo "$LOAD_ORDER_FILE does not list autopilot; add it or pass --mods" >&2
+		exit 1
+	fi
 
-if [[ ! -e "$MOD_LINK" && ! -L "$MOD_LINK" ]]; then
-	ln -s "$MOD_DIR" "$MOD_LINK"
-	echo "Linked $MOD_LINK -> $MOD_DIR"
-elif [[ ! -L "$MOD_LINK" || "$(readlink -f "$MOD_LINK")" != "$(readlink -f "$MOD_DIR")" ]]; then
-	echo "$MOD_LINK exists and is not a link to $MOD_DIR; remove it first" >&2
-	exit 1
+	if [[ ! -e "$MOD_LINK" && ! -L "$MOD_LINK" ]]; then
+		ln -s "$MOD_DIR" "$MOD_LINK"
+		echo "Linked $MOD_LINK -> $MOD_DIR"
+	elif [[ ! -L "$MOD_LINK" || "$(readlink -f "$MOD_LINK")" != "$(readlink -f "$MOD_DIR")" ]]; then
+		echo "$MOD_LINK exists and is not a link to $MOD_DIR; remove it first" >&2
+		exit 1
+	fi
 fi
 
 load_order_backup=""
@@ -165,15 +180,20 @@ if [[ -n "$mods" ]]; then
 fi
 echo "Mod load order: dmf, $(user_mods "$LOAD_ORDER_FILE" | paste -sd, - | sed 's/,/, /g')"
 
-{
-	printf 'timeout_s=%s\nstop_at=%s\nduration_s=%s\nmission_end=%s\nafter_end=%s\ninvulnerable=%s\n' \
-		"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
-	[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
-	[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
-	for entry in "${extra_keys[@]}"; do
-		printf '%s\n' "$entry"
-	done
-} >"$PLAN_FILE"
+# Without a plan file the autopilot mod stays idle, so a manual session also removes a stale one.
+if [[ "$manual" == true ]]; then
+	rm -f "$PLAN_FILE"
+else
+	{
+		printf 'timeout_s=%s\nstop_at=%s\nduration_s=%s\nmission_end=%s\nafter_end=%s\ninvulnerable=%s\n' \
+			"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
+		[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
+		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
+		for entry in "${extra_keys[@]}"; do
+			printf '%s\n' "$entry"
+		done
+	} >"$PLAN_FILE"
+fi
 
 if [[ -n "$pre_launch" ]] && ! bash -c "$pre_launch"; then
 	echo "--pre-launch command failed; not launching." >&2
@@ -181,8 +201,12 @@ if [[ -n "$pre_launch" ]] && ! bash -c "$pre_launch"; then
 fi
 
 previous_log="$(newest_log)"
-echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
-	"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${extra_keys[*]:+ ${extra_keys[*]}})"
+if [[ "$manual" == true ]]; then
+	echo "Launching Darktide (manual session, no plan; play, then quit the game)"
+else
+	echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
+		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${extra_keys[*]:+ ${extra_keys[*]}})"
+fi
 steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS
 
@@ -217,7 +241,12 @@ echo "Console log: $log"
 # status still follows the quit reason.
 killed=false
 quit_seen_t=""
+# A manual session runs until the player quits; it is never killed.
 until ! game_running; do
+	if [[ "$manual" == true ]]; then
+		sleep 10
+		continue
+	fi
 	if [[ -z "$quit_seen_t" ]] && grep -q '\[MOD\]\[autopilot\]\[ECHO\] autopilot: quitting (' "$log"; then
 		quit_seen_t=$SECONDS
 	fi
@@ -242,6 +271,11 @@ echo
 echo "=== Cold-boot checks (rehook active | [ERROR] | lua error | CRASH) ==="
 grep -E 'rehook active|\[ERROR\]|lua error|CRASH' "$log" || echo "(none)"
 grep -q '^\[Log end\]' "$log" && echo "[Log end] present" || echo "[Log end] MISSING"
+
+if [[ "$manual" == true ]]; then
+	grep -q '^\[Log end\]' "$log" || exit 1
+	exit 0
+fi
 
 # Greedy to the last ")", so reasons that contain parentheses print whole.
 reason="$(sed -n 's/^.*\[MOD\]\[autopilot\]\[ECHO\] autopilot: quitting (\(.*\)).*$/\1/p' "$log" | tail -n 1)"

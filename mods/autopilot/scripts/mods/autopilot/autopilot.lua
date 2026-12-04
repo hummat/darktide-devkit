@@ -96,6 +96,7 @@ local _hub_reached_t
 -- stop_at=hub checks once the hub is reached: "journey", "wallet", "open", "shown", "done"
 local _hub_step
 local _hub_step_t
+local _hub_failure -- the first failed hub check, the run's quit reason after "failed: "
 local _materials_collected -- run_through: the level's material pickups were collected
 
 local function _log(message)
@@ -904,6 +905,7 @@ local function _run_hub()
 			return
 		else
 			_log("hub journey data missing")
+			_hub_failure = _hub_failure or "hub journey data missing"
 		end
 		_hub_step = "wallet"
 		_start_state_report()
@@ -918,8 +920,7 @@ local function _run_hub()
 		elseif not _purchase_done() then
 			return
 		elseif _purchase and _purchase.state == "failed" then
-			_quit("failed: purchase failed (" .. _purchase.reason .. ")")
-			return
+			_hub_failure = _hub_failure or ("purchase failed (" .. _purchase.reason .. ")")
 		end
 
 		-- Opens the vendor as ViewInteraction._start does without its first-visit video
@@ -928,6 +929,7 @@ local function _run_hub()
 		_hub_step, _hub_step_t = "open", _clock
 		if not Managers.ui:open_view(HUB_VENDOR_VIEW, nil, nil, nil, nil, { hub_interaction = true }) then
 			_log(string.format("hub view %s failed (open_view refused)", HUB_VENDOR_VIEW))
+			_hub_failure = _hub_failure or string.format("hub view %s (open_view refused)", HUB_VENDOR_VIEW)
 			_hub_step = "done"
 		end
 		return
@@ -938,6 +940,8 @@ local function _run_hub()
 			_hub_step, _hub_step_t = "shown", _clock
 		elseif _clock - _hub_step_t >= HUB_VIEW_WAIT_S then
 			_log(string.format("hub view %s failed (not active after %d s)", HUB_VENDOR_VIEW, HUB_VIEW_WAIT_S))
+			_hub_failure = _hub_failure or string.format("hub view %s (not active after %d s)", HUB_VENDOR_VIEW,
+				HUB_VIEW_WAIT_S)
 			_hub_step = "done"
 		end
 		return
@@ -950,7 +954,11 @@ local function _run_hub()
 	end
 
 	_log("hub checks done")
-	if _plan.after_end == "quit" then
+	-- The first failed check fails the run; blocked facilities are only reported.
+	if _hub_failure then
+		_quit("failed: " .. _hub_failure)
+		return
+	elseif _plan.after_end == "quit" then
 		_quit("hub checks done")
 		return
 	end
