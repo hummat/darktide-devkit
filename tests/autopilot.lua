@@ -1,10 +1,23 @@
 -- Run from the repository root: luajit tests/autopilot.lua.
 -- Mocks only the engine, manager and DMF members the mod calls; each was checked against the
 -- decompiled game source (UIManager.view_active/view_instance ui_manager.lua:651,679,
--- StateTitle.state state_title.lua:121, GameModeManager.complete_game_mode game_mode_manager.lua:425,
--- MultiplayerSessionManager.leave multiplayer_session_manager.lua:98).
+-- StateTitle.state state_title.lua:121, GameModeManager.complete_game_mode/end_conditions_met
+-- game_mode_manager.lua:425,437, MultiplayerSessionManager.leave/boot_singleplayer_session
+-- multiplayer_session_manager.lua:98,136, PlayerManager.players player_manager.lua:419,
+-- HumanPlayer.is_human_controlled/unit_is_alive human_player.lua:94,188,
+-- PlayerUnitHealthExtension.set_unkillable/set_invulnerable player_unit_health_extension.lua:381,385,
+-- MainPathQueries.position_from_distance/total_path_distance/is_main_path_registered
+-- main_path_queries.lua:46,114,118, PlayerMovement.teleport player_movement.lua:5,
+-- MissionObjectiveSystem.start_mission_objective/end_mission_objective/active_objective
+-- mission_objective_system.lua:199,332,523, MissionObjectiveBase.name/group_id/is_side_mission/
+-- synchronizer_extension/stage/stage_count/stage_done mission_objective_base.lua:434,438,717,426,478,486,196,
+-- StateMainMenu._continue/_waiting_for_synchronizations state_main_menu.lua:497,282,
+-- MechanismManager.change_mechanism/wanted_transition/trigger_event mechanism_manager.lua:239,277,307)
+-- and DMF (DMFMod.hook/hook_require dmf hooks.lua:438,455).
+-- luacheck: globals CLASS package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
+local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
 local failures = 0
 local function check(condition, message)
 	if not condition then failures = failures + 1; io.stderr:write("FAIL ", message, "\n") end
@@ -12,6 +25,7 @@ end
 
 local files, echoes, quits, events, leaves, views
 local title_state, game_mode_name, player_unit, completions, solo_play_starts, solo_play_loaded
+local end_conditions, unkillable, teleports, path_total, objective_system, mechanism_calls
 
 local function has_echo(text)
 	for _, line in ipairs(echoes) do
@@ -28,7 +42,56 @@ local function count(list, value)
 	return n
 end
 
-local mod = { echo = function(_, message) echoes[#echoes + 1] = message end }
+-- Position of an exact echo, so "mission ended" does not match "mission ended by the level flow".
+local function echo_index(text)
+	for i, line in ipairs(echoes) do
+		if line == text then return i end
+	end
+	return nil
+end
+
+-- A mission objective system with objectives defined in system.definitions: { stages = n } has an
+-- event synchronizer whose last stage_done the level flow answers by ending the objective,
+-- { side = true } is a side mission, {} is a goal without synchronizer.
+local function new_objective_system()
+	local system = { active = {}, definitions = {} }
+	function system:start_mission_objective(name)
+		local definition = self.definitions[name]
+		if not definition or self.active[name] then return nil end
+		local stage = 1
+		self.active[name] = {
+			name = function() return name end,
+			group_id = function() return 0 end,
+			is_side_mission = function() return definition.side == true end,
+			synchronizer_extension = function() return definition.stages and {} or nil end,
+			stage = function() return stage end,
+			stage_count = function() return definition.stages or 1 end,
+			stage_done = function()
+				if stage < definition.stages then
+					stage = stage + 1
+				else
+					system:end_mission_objective(name, 0)
+				end
+			end,
+		}
+		return self.active[name]
+	end
+	function system:end_mission_objective(name) self.active[name] = nil end
+	function system:active_objective(name) return self.active[name] end
+	return system
+end
+
+local mod = {
+	echo = function(_, message) echoes[#echoes + 1] = message end,
+	hook = function(_, obj, method, handler)
+		local func = obj[method]
+		obj[method] = function(...) return handler(func, ...) end
+	end,
+	hook_require = function(_, path, callback)
+		if path == OBJECTIVE_SYSTEM_PATH then callback(objective_system) end
+	end,
+}
+local KEPT_MOD_KEYS = { echo = true, hook = true, hook_require = true }
 local solo_play = { start_game = function() solo_play_starts = solo_play_starts + 1 end }
 get_mod = function(name)
 	if name == "autopilot" then return mod end
@@ -43,7 +106,19 @@ Mods = { lua = {
 } }
 Application = { quit = function() quits = quits + 1 end }
 Unit = { alive = function(unit) return unit ~= nil end }
-ScriptUnit = { has_extension = function() return { set_invulnerable = function() end } end }
+ScriptUnit = { has_extension = function()
+	return { set_invulnerable = function() end, set_unkillable = function(_, value) unkillable = value end }
+end }
+package.preload["scripts/utilities/main_path_queries"] = function()
+	return {
+		is_main_path_registered = function() return true end,
+		total_path_distance = function() return path_total end,
+		position_from_distance = function(distance) return { x = distance, y = 0, z = 0 } end,
+	}
+end
+package.preload["scripts/utilities/player_movement"] = function()
+	return { teleport = function(_, position) teleports[#teleports + 1] = position.x end }
+end
 Managers = {
 	ui = {
 		view_active = function(_, name) return views[name] == true end,
@@ -52,12 +127,30 @@ Managers = {
 		end,
 	},
 	event = { trigger = function(_, name) events[#events + 1] = name end },
-	player = { local_player = function() return { player_unit = player_unit } end },
+	player = {
+		local_player = function() return { player_unit = player_unit } end,
+		players = function()
+			return { {
+				player_unit = player_unit,
+				is_human_controlled = function() return true end,
+				unit_is_alive = function() return player_unit ~= nil end,
+			} }
+		end,
+	},
 	state = { game_mode = {
 		game_mode_name = function() return game_mode_name end,
 		complete_game_mode = function() completions = completions + 1 end,
+		end_conditions_met = function() return end_conditions end,
 	} },
-	multiplayer_session = { leave = function(_, reason) leaves[#leaves + 1] = reason end },
+	multiplayer_session = {
+		leave = function(_, reason) leaves[#leaves + 1] = reason end,
+		boot_singleplayer_session = function() mechanism_calls[#mechanism_calls + 1] = "boot" end,
+	},
+	mechanism = {
+		change_mechanism = function(_, name) mechanism_calls[#mechanism_calls + 1] = "change_mechanism " .. name end,
+		trigger_event = function(_, event) mechanism_calls[#mechanism_calls + 1] = "trigger_event " .. event end,
+		wanted_transition = function() return "StateLoading", {} end,
+	},
 }
 
 local function load(plan_text)
@@ -65,8 +158,11 @@ local function load(plan_text)
 	echoes, quits, events, leaves, views = {}, 0, {}, {}, {}
 	title_state, game_mode_name, player_unit = nil, nil, nil
 	completions, solo_play_starts, solo_play_loaded = 0, 0, true
+	end_conditions, unkillable, teleports, path_total, mechanism_calls = false, nil, {}, 1000, {}
+	objective_system = new_objective_system()
+	CLASS = { StateMainMenu = { update = function() return nil end } }
 	for key in pairs(mod) do
-		if key ~= "echo" then mod[key] = nil end
+		if not KEPT_MOD_KEYS[key] then mod[key] = nil end
 	end
 	dofile(SCRIPT)
 end
@@ -90,6 +186,11 @@ check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duratio
 	.. "mission_end=complete, after_end=quit, invulnerable=false)"), "plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
+load("stop_at=hub\nmission_end=run_through\n")
+check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
+	.. "mission_end=run_through, after_end=quit, invulnerable=false)"), "hub or run_through not parsed")
+load("mission_end=run\n")
+check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 
 -- Title: continue only while StateTitle is idle, never after StateTitle exited.
 load("timeout_s=1000")
@@ -159,6 +260,96 @@ check(quits == 0, "quit before the main menu settled")
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (returned to main menu)"), "did not quit at the main menu")
 check(solo_play_starts == 1 and #leaves == 2, "restarted SoloPlay or left again at the main menu")
+
+-- mission_end=run_through, the level flow ends the mission: teleports along the main path from
+-- duration_s on, logs objectives, never completes the mission itself.
+load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+objective_system.definitions = { goal_a = {} }
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+run(1)
+objective_system:start_mission_objective("goal_a")
+check(has_echo("autopilot: objective started goal_a"), "objective start not logged")
+objective_system:end_mission_objective("goal_a", 0)
+check(has_echo("autopilot: objective ended goal_a (flow)"), "flow objective end not logged")
+run(49)
+check(#teleports == 0 and unkillable == nil, "ran through before duration")
+run(1)
+check(unkillable == true and has_echo("autopilot: player is invulnerable and unkillable"), "player not made unkillable")
+check(#teleports == 1 and teleports[1] == 2, "first teleport not 2 units along the path")
+run(20)
+check(#teleports == 21 and teleports[21] == 42, "path not advanced at 2 units per second")
+end_conditions = true
+run(600)
+check(#teleports == 21 and completions == 0, "kept running or completed after the level flow ended the mission")
+mod.on_game_state_changed("exit", "GameplayStateRun")
+local flow_end = echo_index("autopilot: mission ended by the level flow")
+local mission_end = echo_index("autopilot: mission ended")
+check(flow_end and mission_end and flow_end < mission_end, "level flow end not logged before mission ended")
+check(quits == 1 and not has_echo("completing the mission"), "after_end=quit did not quit or completed")
+
+-- mission_end=run_through, nothing advances: stalled main objectives are ended by the autopilot,
+-- side objectives left alone, and only then is the mission completed by force.
+load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+path_total = 100
+objective_system.definitions = { side_c = { side = true }, goal_a = {}, event_b = { stages = 2 } }
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+run(1)
+objective_system:start_mission_objective("side_c")
+objective_system:start_mission_objective("goal_a")
+objective_system:start_mission_objective("event_b")
+run(50) -- the run-through starts on the last update
+run(29)
+check(not has_echo("objective ended"), "objective pushed before OBJECTIVE_STALL_S")
+run(1)
+check(has_echo("autopilot: ending stalled objective goal_a")
+	and has_echo("autopilot: objective ended goal_a (autopilot)"), "stalled goal not ended")
+run(1)
+check(has_echo("autopilot: finishing stage 1/2 of stalled objective event_b"), "synchronizer stage not finished")
+check(not has_echo("objective ended event_b"), "synchronizer objective ended at its first stage")
+run(30)
+check(has_echo("autopilot: finishing stage 2/2 of stalled objective event_b")
+	and has_echo("autopilot: objective ended event_b (autopilot)"), "last synchronizer stage not finished")
+check(has_echo("autopilot: reached the end of the main path"), "path end not reached")
+run(160) -- the path ended 49 updates in; RUN_THROUGH_END_GRACE_S runs out 229 updates in
+check(completions == 0 and not has_echo("objective ended side_c"), "completed early or pushed a side objective")
+run(10)
+local forced = echo_index("autopilot: completing the mission (forced, run_through stalled)")
+check(completions == 1 and forced, "stalled run-through not completed by force")
+check(forced and forced > echo_index("autopilot: objective ended event_b (autopilot)"), "forced before objectives ended")
+run(60)
+check(completions == 1, "forced completion repeated")
+
+-- stop_at=hub: the main menu continue boots the hub, the run dwells duration_s there and quits.
+load("stop_at=hub\nduration_s=30\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+check(has_echo("autopilot: starting the hub locally") and count(events, "event_state_main_menu_continue") == 1
+	and solo_play_starts == 0, "hub not started from the main menu")
+local main_menu = { _continue = true, _waiting_for_synchronizations = function() return false, false end }
+check(CLASS.StateMainMenu.update(main_menu, 0, 0) == "StateLoading", "StateMainMenu did not return the hub loading")
+check(table.concat(mechanism_calls, ",") == "boot,change_mechanism hub,trigger_event all_players_ready",
+	"hub not booted like SoloPlay")
+for _, state in ipairs({ "StateLoading", "StateGameplay", "GameplayStateInit", "GameplayStateRun" }) do
+	mod.on_game_state_changed("enter", state)
+end
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(1)
+check(has_echo("autopilot: hub reached") and quits == 0, "hub not reached")
+run(29)
+check(quits == 0, "left the hub before duration_s")
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (hub duration reached)"), "hub dwell did not quit")
+
+-- stop_at=hub ends the run on StateError instead of waiting for the timeout.
+load("stop_at=hub\ntimeout_s=1000")
+views.main_menu_view = true
+run(6)
+mod.on_game_state_changed("enter", "StateError")
+check(quits == 1 and has_echo("autopilot: quitting (hub run left the path (StateError))"), "StateError did not end the hub run")
 
 -- Timeout quits from any state.
 load("timeout_s=50")

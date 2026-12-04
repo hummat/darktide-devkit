@@ -2,12 +2,21 @@
 -- working directory and launches the game. Without that file this mod does nothing. The plan is
 -- deleted as soon as it is read, so a later manual launch never repeats the run.
 local mod = get_mod("autopilot")
+-- Engine globals used by the run-through and the hub launch.
+-- luacheck: read globals CLASS POSITION_LOOKUP Vector3 Vector3Box
 
 local PLAN_PATH = "./devkit_autopilot.txt"
 local MENU_RETRY_S = 10 -- between menu actions that did not move the game on
 local MAIN_MENU_SETTLE_S = 5 -- the selected character loads after main_menu_view opens
 local MISSION_SETTLE_S = 20 -- bots spawn and the level streams in after the player unit
+local RUN_THROUGH_SPEED = 2 -- main-path distance per second, Testify's default (combat_test_cases.lua:117)
+local OBJECTIVE_STALL_S = 30 -- a main objective still active this long into the run-through gets pushed
+local RUN_THROUGH_END_GRACE_S = 180 -- after the path end, before the forced completion
+local BOT_BLOCKED_DISTANCE_SQ = 2 -- Testify compares the squared distance (player_manager_testify.lua:113-118)
+local BOT_BLOCKED_S = 15 -- Testify's run_through_mission value (combat_test_cases.lua:187)
+local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
+local HUB_PATH_STATES = { StateLoading = true, StateGameplay = true }
 local PLAN_KEYS = { "timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable" }
 local PLAN_DEFAULTS = {
 	timeout_s = 1200,
@@ -18,8 +27,8 @@ local PLAN_DEFAULTS = {
 	invulnerable = false,
 }
 local PLAN_CHOICES = {
-	stop_at = { main_menu = true, mission = true },
-	mission_end = { quit = true, complete = true },
+	stop_at = { main_menu = true, mission = true, hub = true },
+	mission_end = { quit = true, complete = true, run_through = true },
 	after_end = { quit = true, main_menu = true },
 }
 
@@ -35,6 +44,20 @@ local _invulnerable_applied
 local _in_game_score
 local _finished
 local _state_title_exited
+-- mission_end=run_through
+local MainPathQueries
+local PlayerMovement
+local _objectives = {} -- { objective, system, started_t, pushed_t, finish_sent }, oldest first
+local _bots_stuck = {}
+local _run_through_t
+local _path_distance
+local _path_total
+local _path_end_t
+local _flow_end_logged
+-- stop_at=hub: nil, "launching", "in_hub", "leaving"
+local _hub_phase
+local _hub_booted
+local _hub_reached_t
 
 local function _log(message)
 	mod:echo("autopilot: " .. message)
@@ -134,9 +157,13 @@ local function _local_player_unit()
 	return unit and Unit.alive(unit) and unit or nil
 end
 
-local function _in_mission()
+local function _game_mode_name()
 	local game_mode_manager = Managers.state and Managers.state.game_mode
-	local game_mode_name = game_mode_manager and game_mode_manager:game_mode_name()
+	return game_mode_manager and game_mode_manager:game_mode_name()
+end
+
+local function _in_mission()
+	local game_mode_name = _game_mode_name()
 
 	return game_mode_name ~= nil and not NON_MISSION_GAME_MODES[game_mode_name] and _local_player_unit() ~= nil
 end
@@ -176,6 +203,15 @@ local function _drive_menus()
 		end
 
 		_last_menu_action_t = _clock
+		if _plan.stop_at == "hub" then
+			-- Continue the main menu the way SoloPlay.start_game does (SoloPlay.lua:361-364); the
+			-- StateMainMenu.update hook below boots the hub once the selected character is set.
+			_hub_phase = "launching"
+			_log("starting the hub locally")
+			Managers.event:trigger("event_state_main_menu_continue")
+			return
+		end
+
 		local solo_play = get_mod("SoloPlay")
 		if not (solo_play and solo_play.start_game) then
 			_quit("SoloPlay is not loaded")
@@ -187,7 +223,7 @@ local function _drive_menus()
 	end
 end
 
-local function _make_player_invulnerable()
+local function _make_player_invulnerable(unkillable)
 	_invulnerable_applied = true
 	local player_unit = _local_player_unit()
 	local health_extension = player_unit and ScriptUnit.has_extension(player_unit, "health_system")
@@ -197,7 +233,14 @@ local function _make_player_invulnerable()
 	end
 
 	health_extension:set_invulnerable(true)
-	_log("player is invulnerable")
+	if unkillable then
+		-- Testify's run-through sets both flags (player_manager_testify.lua:33-52); invulnerable
+		-- blocks damage, unkillable keeps health above zero (player_unit_health_extension.lua:381-387).
+		health_extension:set_unkillable(true)
+		_log("player is invulnerable and unkillable")
+	else
+		_log("player is invulnerable")
+	end
 end
 
 local function _mission_elapsed_s()
@@ -209,14 +252,169 @@ local function _mission_elapsed_s()
 	return elapsed >= 0 and elapsed or nil
 end
 
-local function _run_mission()
+-- Objective log for mission_end=run_through. start_mission_objective returns the objective only
+-- when it really starts (mission_objective_system.lua:199-248); end_mission_objective ignores names
+-- that are not active (:332-341), so the hook asks active_objective (:523) first.
+local function _hook_objectives(MissionObjectiveSystem)
+	mod:hook(MissionObjectiveSystem, "start_mission_objective", function(func, self, objective_name, ...)
+		local objective = func(self, objective_name, ...)
+		if objective and not _finished then
+			_objectives[#_objectives + 1] = { objective = objective, system = self, started_t = _clock }
+			_log("objective started " .. objective_name)
+		end
+		return objective
+	end)
+	mod:hook(MissionObjectiveSystem, "end_mission_objective", function(func, self, objective_name, group_id)
+		local objective = self:active_objective(objective_name, group_id)
+		func(self, objective_name, group_id)
+		if not objective or _finished then
+			return
+		end
+
+		local pushed = false
+		for i, record in ipairs(_objectives) do
+			if record.objective == objective then
+				pushed = record.pushed_t ~= nil
+				table.remove(_objectives, i)
+				break
+			end
+		end
+		_log(string.format("objective ended %s (%s)", objective_name, pushed and "autopilot" or "flow"))
+	end)
+end
+
+local function _has_open_objective()
+	for _, record in ipairs(_objectives) do
+		if not record.objective:is_side_mission() then
+			return true
+		end
+	end
+	return false
+end
+
+-- Moves the oldest main objective on that has been active OBJECTIVE_STALL_S into the run-through
+-- (or since the last push) the way the game finishes its type. Objectives driven by an event
+-- synchronizer end through stage_done (mission_objective_base.lua:196-214): earlier stages start the
+-- next one, the last one fires the synchronizer's lua_event_finished flow event
+-- (event_synchronizer_base_extension.lua:65-76), whose level flow ends the objective. Other types
+-- (goal, plain timed) and a synchronizer objective whose flow did not react end directly through
+-- end_mission_objective, as the flow callback does (mission_objective_system.lua:1135-1139).
+local function _push_stalled_objective()
+	for _, record in ipairs(_objectives) do
+		local objective = record.objective
+		local since = math.max(record.pushed_t or record.started_t, _run_through_t)
+		if not objective:is_side_mission() and _clock - since >= OBJECTIVE_STALL_S then
+			record.pushed_t = _clock
+			local name = objective:name()
+			if objective:synchronizer_extension() and not record.finish_sent then
+				local stage, stage_count = objective:stage(), objective:stage_count()
+				record.finish_sent = stage >= stage_count
+				_log(string.format("finishing stage %d/%d of stalled objective %s", stage, stage_count, name))
+				objective:stage_done()
+			else
+				_log("ending stalled objective " .. name)
+				record.system:end_mission_objective(name, objective:group_id())
+			end
+			return
+		end
+	end
+end
+
+local function _start_run_through()
+	-- Game modules; DMF mods share the game's require.
+	MainPathQueries = MainPathQueries or require("scripts/utilities/main_path_queries")
+	PlayerMovement = PlayerMovement or require("scripts/utilities/player_movement")
+	_run_through_t = _clock
+	_path_distance = 0
+	_path_total = MainPathQueries.is_main_path_registered() and MainPathQueries.total_path_distance() or 0
+	_make_player_invulnerable(true)
+	_log(string.format("running through the mission (main path %d)", math.floor(_path_total)))
+	if _path_total <= 0 then
+		_path_end_t = _clock
+		_log("no main path to run")
+	end
+end
+
+-- Testify's teleport_players_to_main_path_point (player_manager_testify.lua:152-192) for the local
+-- player: the point on the main path (main_path_queries.lua:46), 0.5 up, through the game mode's
+-- physics-safe teleport (player_movement.lua:5-9). The rotation stays as it is.
+local function _advance_path(dt)
+	if _path_end_t then
+		return
+	end
+
+	_path_distance = math.min(_path_distance + dt * RUN_THROUGH_SPEED, _path_total)
+	local position = MainPathQueries.position_from_distance(_path_distance)
+	if position and _local_player_unit() then
+		position.z = position.z + 0.5
+		PlayerMovement.teleport(Managers.player:local_player(1), position)
+	end
+	if _path_distance >= _path_total then
+		_path_end_t = _clock
+		_log("reached the end of the main path")
+	end
+end
+
+-- Testify's teleport_bots_forward_on_main_path_if_blocked (player_manager_testify.lua:100-150): a bot
+-- that has moved less than the blocked distance for BOT_BLOCKED_S goes to the current path point,
+-- 1 up. Unlike Testify the timer restarts after a teleport, so a bot left at the same spot is not
+-- teleported every frame.
+local function _teleport_blocked_bots()
+	for _, player in pairs(Managers.player:players()) do
+		if not player:is_human_controlled() and player:unit_is_alive() then
+			local position = POSITION_LOOKUP[player.player_unit]
+			local stuck = _bots_stuck[player]
+			if not stuck or Vector3.distance_squared(stuck.position:unbox(), position) >= BOT_BLOCKED_DISTANCE_SQ then
+				_bots_stuck[player] = { position = Vector3Box(position), t = _clock }
+			elseif _clock - stuck.t > BOT_BLOCKED_S then
+				stuck.t = _clock
+				local target = MainPathQueries.position_from_distance(_path_distance)
+				if target then
+					target.z = target.z + 1
+					_log("teleporting a blocked bot forward")
+					PlayerMovement.teleport(player, target)
+				end
+			end
+		end
+	end
+end
+
+-- Testify's run_through_mission (combat_test_cases.lua:103-259) without the forced win: the level
+-- flow ends the mission. Only a run-through that stalls RUN_THROUGH_END_GRACE_S past the path end
+-- with no main objective left is completed by force.
+local function _run_through(dt)
+	local game_mode = Managers.state.game_mode
+	-- Set once evaluate_end_conditions reports an outcome (game_mode_manager.lua:385-390,437-439).
+	if game_mode:end_conditions_met() then
+		if not _flow_end_logged then
+			_flow_end_logged = true
+			_log("mission ended by the level flow")
+		end
+		return
+	end
+
+	if not _run_through_t then
+		_start_run_through()
+	end
+	_advance_path(dt)
+	_teleport_blocked_bots()
+	_push_stalled_objective()
+
+	if _path_end_t and _clock - _path_end_t >= RUN_THROUGH_END_GRACE_S and not _has_open_objective() then
+		_completion_requested = true
+		_log("completing the mission (forced, run_through stalled)")
+		game_mode:complete_game_mode()
+	end
+end
+
+local function _run_mission(dt)
 	local elapsed = _mission_elapsed_s()
 	if not elapsed then
 		return
 	end
 
 	if _plan.invulnerable and not _invulnerable_applied then
-		_make_player_invulnerable()
+		_make_player_invulnerable(false)
 	end
 
 	if elapsed < _plan.duration_s or _completion_requested then
@@ -225,6 +423,9 @@ local function _run_mission()
 
 	if _plan.mission_end == "quit" then
 		_quit("mission duration reached")
+		return
+	elseif _plan.mission_end == "run_through" then
+		_run_through(dt)
 		return
 	end
 
@@ -236,6 +437,61 @@ local function _run_mission()
 	_completion_requested = true
 	_log("completing the mission")
 	Managers.state.game_mode:complete_game_mode()
+end
+
+-- stop_at=hub: SoloPlay's main-menu launch (SoloPlay.lua:281-319) with the hub mechanism. Once the
+-- continue has set the selected character (state_main_menu.lua:176-197, :497) and nothing syncs
+-- (:282-287, :565-567), boot a local session and switch to the hub the way the mechanism manager
+-- falls back to it (mechanism_manager.lua:290). MechanismHub reads only context.server_channel, and
+-- nil makes this peer the owner; it always loads hub_ship (mechanism_hub.lua:13-41). Its first
+-- wanted_transition returns StateLoading (:125-157), which StateMainMenu must return itself.
+local function _hook_main_menu()
+	mod:hook(CLASS.StateMainMenu, "update", function(func, self, main_dt, main_t)
+		if _hub_phase == "launching" and not _finished then
+			if _hub_booted then
+				local next_state, state_context = Managers.mechanism:wanted_transition()
+				if next_state then
+					return next_state, state_context
+				end
+			else
+				local profiles_syncing, character_syncing = self:_waiting_for_synchronizations()
+				if self._continue and not profiles_syncing and not character_syncing then
+					_hub_booted = true
+					Managers.multiplayer_session:boot_singleplayer_session()
+					Managers.mechanism:change_mechanism("hub", {})
+					Managers.mechanism:trigger_event("all_players_ready")
+					local next_state, state_context = Managers.mechanism:wanted_transition()
+					if next_state then
+						return next_state, state_context
+					end
+					return
+				end
+			end
+		end
+		return func(self, main_dt, main_t)
+	end)
+end
+
+local function _run_hub()
+	if _hub_phase == "launching" then
+		if _game_mode_name() == "hub" and _local_player_unit() then
+			_hub_phase, _hub_reached_t = "in_hub", _clock
+			_log("hub reached")
+		end
+		return
+	end
+
+	if _clock - _hub_reached_t < _plan.duration_s then
+		return
+	end
+
+	_log("hub duration reached")
+	if _plan.after_end == "quit" then
+		_quit("hub duration reached")
+		return
+	end
+	_hub_phase = "leaving"
+	_main_menu_since_t, _last_menu_action_t = nil, nil
 end
 
 local function _return_to_main_menu()
@@ -277,10 +533,12 @@ function mod.update(dt)
 	_clock = _clock + dt
 	if _clock >= _plan.timeout_s then
 		_quit("timeout")
-	elseif _mission_ended then
+	elseif _mission_ended or _hub_phase == "leaving" then
 		_return_to_main_menu()
+	elseif _hub_phase then
+		_run_hub()
 	elseif _mission_start_t then
-		_run_mission()
+		_run_mission(dt)
 	elseif _in_mission() then
 		_mission_start_t = _clock
 		_log("mission started")
@@ -294,6 +552,16 @@ function mod.on_game_state_changed(status, state)
 		_state_title_exited = status == "exit"
 	elseif state == "StateGameScore" then
 		_in_game_score = status == "enter"
+	end
+
+	-- Between the main menu and the end of the hub dwell only loading and gameplay states belong
+	-- to the run; anything else (StateError, a fall back to StateMainMenu) ends it.
+	if _plan and not _finished and (_hub_phase == "launching" or _hub_phase == "in_hub") then
+		if status == "enter" and not HUB_PATH_STATES[state] and not state:find("^Gameplay") then
+			_log("hub run entered " .. state)
+			_quit("hub run left the path (" .. state .. ")")
+		end
+		return
 	end
 
 	if not _plan or _finished or _mission_ended or not _mission_start_t then
@@ -320,4 +588,11 @@ if _plan then
 		parts[i] = key .. "=" .. tostring(_plan[key])
 	end
 	_log("plan loaded (" .. table.concat(parts, ", ") .. ")")
+
+	if _plan.mission_end == "run_through" and _plan.stop_at == "mission" then
+		mod:hook_require(OBJECTIVE_SYSTEM_PATH, _hook_objectives)
+	end
+	if _plan.stop_at == "hub" then
+		_hook_main_menu()
+	end
 end

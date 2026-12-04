@@ -68,10 +68,10 @@ tools/autopilot.sh --mods autopilot,SoloPlay --set scenarios=a,b
 | Option | Plan key | Default | Effect |
 | --- | --- | --- | --- |
 | `--timeout S` | `timeout_s` | 1200 | Quit S seconds after the mod loads, whatever the game is doing. The runner kills the game 300 s later. |
-| `--stop-at main_menu\|mission` | `stop_at` | `mission` | `main_menu` quits once the main menu has settled and never starts a mission. |
-| `--duration S` | `duration_s` | 600 | Seconds in the mission, counted from 20 s after the player spawns, before the mission end action. |
-| `--mission-end quit\|complete` | `mission_end` | `quit` | `complete` wins the mission through the game mode instead of quitting. |
-| `--after-end quit\|main_menu` | `after_end` | `quit` | `main_menu` exits to the main menu after the end-of-round screen, then quits. |
+| `--stop-at main_menu\|mission\|hub` | `stop_at` | `mission` | `main_menu` quits once the main menu has settled and never starts a mission. `hub` (experimental) starts the Mourningstar locally instead of a SoloPlay mission, stays there `--duration` seconds, then applies `--after-end`; a game state off the loading-to-gameplay path, such as `StateError`, ends the run. |
+| `--duration S` | `duration_s` | 600 | Seconds in the mission, counted from 20 s after the player spawns, before the mission end action. With `--stop-at hub`, seconds in the hub. |
+| `--mission-end quit\|complete\|run_through` | `mission_end` | `quit` | `complete` wins the mission through the game mode instead of quitting. `run_through` makes the player invulnerable and unkillable and teleports them along the main path at 2 units/s, as the game's Testify run-through does, so the level flow ends the mission; objectives stalled for 30 s are finished by the autopilot, and only if the mission still has not ended 180 s after the path end is it completed by force (logged as `forced`). |
+| `--after-end quit\|main_menu` | `after_end` | `quit` | `main_menu` exits to the main menu after the end-of-round screen (or the hub stay), then quits. |
 | `--invulnerable` | `invulnerable` | `false` | Makes the local player invulnerable once the mission has settled. |
 | `--set KEY=VALUE` | any | | Extra keys for other mods, read with `get_mod("autopilot").plan_value(KEY)`. |
 

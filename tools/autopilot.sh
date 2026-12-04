@@ -9,11 +9,14 @@ Usage: tools/autopilot.sh [options]
 
   --timeout S            quit the game S seconds after the mod loads, whatever it is doing (default 1200)
   --stop-at X            main_menu: quit once the main menu has settled; mission: start the SoloPlay
-                         mission from the main menu (default mission)
-  --duration S           seconds in the mission, after it settles, before the mission end action (default 600)
-  --mission-end X        quit: quit the game; complete: win the mission (default quit)
-  --after-end X          once the mission has ended, quit: quit the game; main_menu: exit to the
-                         main menu, then quit (default quit)
+                         mission from the main menu; hub: start the Mourningstar locally from the
+                         main menu and stay --duration seconds (default mission)
+  --duration S           seconds in the mission, after it settles, before the mission end action;
+                         with --stop-at hub, seconds in the hub (default 600)
+  --mission-end X        quit: quit the game; complete: win the mission; run_through: teleport the
+                         player along the main path until the level flow ends the mission (default quit)
+  --after-end X          once the mission or hub stay has ended, quit: quit the game; main_menu: exit
+                         to the main menu, then quit (default quit)
   --invulnerable         make the local player invulnerable once the mission has settled
   --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
   --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
@@ -70,8 +73,10 @@ done
 
 [[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout takes whole seconds"
 [[ "$duration" =~ ^[0-9]+$ ]] || die "--duration takes whole seconds"
-[[ "$stop_at" == main_menu || "$stop_at" == mission ]] || die "--stop-at takes main_menu or mission"
-[[ "$mission_end" == quit || "$mission_end" == complete ]] || die "--mission-end takes quit or complete"
+[[ "$stop_at" == main_menu || "$stop_at" == mission || "$stop_at" == hub ]] ||
+	die "--stop-at takes main_menu, mission or hub"
+[[ "$mission_end" == quit || "$mission_end" == complete || "$mission_end" == run_through ]] ||
+	die "--mission-end takes quit, complete or run_through"
 [[ "$after_end" == quit || "$after_end" == main_menu ]] || die "--after-end takes quit or main_menu"
 for entry in "${extra_keys[@]}"; do
 	# The mod reads one key=value per line with keys of letters, digits and underscores.
