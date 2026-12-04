@@ -16,7 +16,9 @@
 -- PlayerUnitLocomotionExtension.get_parent_unit player_unit_locomotion_extension.lua:1090,
 -- Attack.execute attack.lua:45 (called as in player_manager_testify.lua:172-181),
 -- MainMenuView._character_list_widgets/_selected_character_list_index/_on_character_widget_selected
--- main_menu_view.lua:893-983,495, AccountService.set_selected_character_id account_service.lua:218)
+-- main_menu_view.lua:893-983,495, AccountService.set_selected_character_id account_service.lua:218,
+-- StoreService.combined_wallets/get_credits_store/purchase_item store_service.lua:366,229,288,
+-- wallets:by_type store_service.lua:339-364, GearService.fetch_gear gear_service.lua:57)
 -- and DMF (DMFMod.hook/hook_require dmf hooks.lua:438,455).
 -- luacheck: globals CLASS package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
@@ -31,12 +33,38 @@ local files, echoes, quits, events, leaves, views
 local title_state, game_mode_name, player_unit, completions, solo_play_starts, solo_play_loaded
 local end_conditions, unkillable, teleports, path_total, objective_system, mechanism_calls
 local holder, kills, menu_view, selections, writes, selection_promise
+local wallet_amounts, wallet_error, offers, purchases, purchase_promise
+
+-- A promise that already resolved (ok) or was rejected: callbacks run at once, as the game's
+-- Promise does for a settled promise; a callback returning a promise hands that one on.
+local function settled(ok, value)
+	local function chain(result)
+		if type(result) == "table" and result.next then return result end
+		return settled(true, result)
+	end
+	return {
+		next = function(self, on_done) if ok then return chain(on_done(value)) end return self end,
+		catch = function(self, on_error) if ok then return self end return chain(on_error(value)) end,
+	}
+end
+
+-- A promise the test settles later through its stored on_done/on_error callbacks.
+local function pending()
+	return {
+		next = function(self, on_done) self.on_done = on_done; return self end,
+		catch = function(self, on_error) self.on_error = on_error; return self end,
+	}
+end
+
+local function credits_offer(state, amount)
+	return { state = state, price = { amount = { type = "credits", amount = amount } } }
+end
 
 -- The main menu's operative list: three operatives "a", "b", "c", the given one selected.
 local function new_menu_view(selected)
 	local widgets = {}
 	for i, character_id in ipairs({ "a", "b", "c" }) do
-		widgets[i] = { content = { profile = { character_id = character_id } } }
+		widgets[i] = { content = { profile = { character_id = character_id, current_level = i } } }
 	end
 	return {
 		_character_list_widgets = widgets,
@@ -183,10 +211,29 @@ Managers = {
 		leave = function(_, reason) leaves[#leaves + 1] = reason end,
 		boot_singleplayer_session = function() mechanism_calls[#mechanism_calls + 1] = "boot" end,
 	},
-	data_service = { account = { set_selected_character_id = function(_, character_id)
-		writes[#writes + 1] = character_id
-		return selection_promise
-	end } },
+	data_service = {
+		account = { set_selected_character_id = function(_, character_id)
+			writes[#writes + 1] = character_id
+			return selection_promise
+		end },
+		store = {
+			combined_wallets = function()
+				if wallet_error then return settled(false, wallet_error) end
+				return settled(true, { by_type = function(_, wallet_type)
+					local amount = wallet_amounts[wallet_type]
+					return amount and { balance = { type = wallet_type, amount = amount } }
+				end })
+			end,
+			get_credits_store = function() return settled(true, { offers = offers }) end,
+			purchase_item = function(_, offer)
+				purchases[#purchases + 1] = offer
+				if purchase_promise then return purchase_promise end
+				wallet_amounts.credits = wallet_amounts.credits - offer.price.amount.amount
+				return settled(true, { items = { {} } })
+			end,
+		},
+		gear = { fetch_gear = function() return settled(true, { g1 = {}, g2 = {} }) end },
+	},
 	mechanism = {
 		change_mechanism = function(_, name) mechanism_calls[#mechanism_calls + 1] = "change_mechanism " .. name end,
 		trigger_event = function(_, event) mechanism_calls[#mechanism_calls + 1] = "trigger_event " .. event end,
@@ -201,10 +248,9 @@ local function load(plan_text)
 	completions, solo_play_starts, solo_play_loaded = 0, 0, true
 	end_conditions, unkillable, teleports, path_total, mechanism_calls = false, nil, {}, 1000, {}
 	holder, kills, menu_view, selections, writes = nil, {}, new_menu_view(1), {}, {}
-	selection_promise = {
-		next = function(self, on_done) self.resolve = on_done; return self end,
-		catch = function(self, on_error) self.reject = on_error; return self end,
-	}
+	selection_promise = pending()
+	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
+	offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, nil
 	objective_system = new_objective_system()
 	CLASS = { StateMainMenu = { update = function() return nil end } }
 	for key in pairs(mod) do
@@ -266,6 +312,8 @@ check(quits == 1 and solo_play_starts == 0, "stop_at=main_menu did not quit clea
 check(has_echo("autopilot: quitting (reached main menu)") and not mod.is_active(), "wrong quit reason")
 check(has_echo("autopilot: main menu operative 1 of 3") and #selections == 0 and #writes == 0,
 	"operative position not reported or selected without select_operative")
+check(has_echo("autopilot: wallet credits=1000 marks=50 plasteel=7 diamantine=?")
+	and has_echo("autopilot: operative level=1 gear=2") and #purchases == 0, "main menu state not reported")
 run(100)
 check(quits == 1, "quit twice")
 
@@ -423,7 +471,7 @@ check(has_echo("autopilot: main menu operative 1 of 3") and has_echo("autopilot:
 check(#selections == 1 and selections[1] == 2 and #writes == 1 and writes[1] == "b", "wrong operative selected or written")
 run(30)
 check(quits == 0, "quit before the selection write resolved")
-selection_promise.resolve()
+selection_promise.on_done()
 run(1)
 check(quits == 1 and has_echo("autopilot: selection write succeeded")
 	and has_echo("autopilot: quitting (reached main menu)"), "did not quit after the selection write")
@@ -431,7 +479,7 @@ check(quits == 1 and has_echo("autopilot: selection write succeeded")
 load("stop_at=main_menu\nselect_operative=3\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
-selection_promise.reject()
+selection_promise.on_error()
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: selection write rejected)"), "rejected write not a failure")
 
@@ -450,6 +498,58 @@ load("select_operative=4\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
 check(quits == 1 and has_echo("autopilot: quitting (failed: no operative 4 (list has 3))"), "missing operative not a failure")
+
+-- A rejected wallet read is reported and does not hold the run.
+load("stop_at=main_menu")
+wallet_error = { code = 503 }
+views.main_menu_view = true
+run(6)
+check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: quitting (reached main menu)"),
+	"rejected wallet read not reported or held the run")
+
+-- buy_offer=credits with stop_at=main_menu: buys the first active offer the credits cover, then quits
+-- once the purchase resolved and a second wallet echo shows the new balance.
+load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
+check(has_echo("invulnerable=false, buy_offer=credits)"), "buy_offer not parsed")
+offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
+	credits_offer("active", 200) }
+purchase_promise = pending()
+views.main_menu_view = true
+run(6)
+check(#purchases == 1 and purchases[1] == offers[3], "bought an owned or unaffordable offer")
+run(30)
+check(quits == 0, "quit before the purchase resolved")
+wallet_amounts.credits = 700
+purchase_promise.on_done({ items = { {}, {} } })
+run(2)
+local bought = echo_index("autopilot: bought offer 3 of 4 price=300 credits; items=2")
+local balance = echo_index("autopilot: wallet credits=700 marks=50 plasteel=7 diamantine=?")
+check(bought and balance and bought < balance, "purchase or new balance not reported")
+check(quits == 1 and has_echo("autopilot: quitting (reached main menu)"), "did not quit after the purchase")
+
+load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
+purchase_promise = settled(false, { code = 403 })
+views.main_menu_view = true
+run(7)
+check(has_echo("autopilot: purchase failed (403)")
+	and has_echo("autopilot: quitting (failed: purchase failed (403))"), "rejected purchase not a failure")
+
+load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
+offers = { credits_offer("active", 5000) }
+views.main_menu_view = true
+run(7)
+check(#purchases == 0 and has_echo("autopilot: quitting (failed: purchase failed (no affordable active offer of 1))"),
+	"unaffordable store not a failure")
+
+-- buy_offer before a SoloPlay start: the continue waits for the purchase.
+load("buy_offer=credits\ntimeout_s=1000")
+purchase_promise = pending()
+views.main_menu_view = true
+run(30)
+check(#purchases == 1 and solo_play_starts == 0, "SoloPlay started before the purchase resolved")
+purchase_promise.on_done({ items = { {} } })
+run(3)
+check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 
 -- Timeout quits from any state.
 load("timeout_s=50")

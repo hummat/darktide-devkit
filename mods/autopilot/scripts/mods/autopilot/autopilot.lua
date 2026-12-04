@@ -17,7 +17,9 @@ local BOT_BLOCKED_S = 15 -- Testify's run_through_mission value (combat_test_cas
 local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
 local HUB_PATH_STATES = { StateLoading = true, StateGameplay = true }
-local PLAN_KEYS = { "timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative" }
+local PLAN_KEYS = {
+	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
+}
 -- Keys without a default: a whole number from 1, or unset.
 local PLAN_OPTIONAL_COUNTS = { select_operative = true }
 local PLAN_DEFAULTS = {
@@ -32,7 +34,10 @@ local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true },
 	mission_end = { quit = true, complete = true, run_through = true },
 	after_end = { quit = true, main_menu = true },
+	buy_offer = { credits = true }, -- no default: unset buys nothing
 }
+-- Wallet currencies in the echo (wallet_settings.lua:5-70; credits and marks in purchase_item).
+local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
 
 local _raw_plan
 local _plan
@@ -50,6 +55,10 @@ local _state_title_exited
 local _operative_reported
 local _operative_selected
 local _selection_write -- stop_at=main_menu: nil, "pending", "ok", "failed"
+-- Wallet and gear read at each settled main menu: { started_t, wallets, wallet_error, gear, logged }
+local _state_report
+-- buy_offer: { state = "pending"|"bought"|"failed", text, items, reason, logged }
+local _purchase
 -- mission_end=run_through
 local MainPathQueries
 local PlayerMovement
@@ -236,6 +245,129 @@ local function _select_operative()
 	end
 end
 
+local function _short_reason(error)
+	if type(error) == "table" then
+		return tostring(error.code or error.status or error.message or "error")
+	end
+	return tostring(error)
+end
+
+-- Wallets decorated by StoreService._decorate_wallets: by_type finds the wallet whose
+-- balance.type matches (store_service.lua:339-364).
+local function _wallet_amount(wallets, wallet_type)
+	local wallet = wallets:by_type(wallet_type)
+	return wallet and wallet.balance.amount
+end
+
+local function _selected_profile()
+	local view = Managers.ui:view_instance("main_menu_view")
+	local index = view and view._selected_character_list_index
+	local widget = index and view._character_list_widgets[index]
+	return widget and widget.content.profile
+end
+
+-- Reads the wallets the store buys with (StoreService.combined_wallets, store_service.lua:366-382:
+-- account wallets, then the character's) and the gear list (GearService.fetch_gear,
+-- gear_service.lua:57-73, served from its cache once loaded). Both run in the background;
+-- _state_report_done echoes them.
+local function _start_state_report()
+	local report = { started_t = _clock }
+	_state_report = report
+	Managers.data_service.store:combined_wallets():next(function(wallets)
+		report.wallets = wallets
+	end):catch(function(error)
+		report.wallets, report.wallet_error = false, _short_reason(error)
+	end)
+	Managers.data_service.gear:fetch_gear():next(function(gear)
+		local count = 0
+		for _ in pairs(gear or {}) do
+			count = count + 1
+		end
+		report.gear = count
+	end):catch(function()
+		report.gear = false
+	end)
+end
+
+-- True once the report has been echoed. A read that has not answered after MENU_RETRY_S is
+-- reported as unavailable, so the run never waits on it longer. The operative's level comes from
+-- the main menu profile (main_menu_view.lua:1090); the profile carries no XP.
+local function _state_report_done()
+	local report = _state_report
+	if report.logged then
+		return true
+	end
+	if (report.wallets == nil or report.gear == nil) and _clock - report.started_t < MENU_RETRY_S then
+		return false
+	end
+
+	report.logged = true
+	if report.wallets then
+		local parts = {}
+		for i, wallet_type in ipairs(WALLET_TYPES) do
+			parts[i] = wallet_type .. "=" .. tostring(_wallet_amount(report.wallets, wallet_type) or "?")
+		end
+		_log("wallet " .. table.concat(parts, " "))
+	else
+		_log("wallet unavailable (" .. (report.wallet_error or "timeout") .. ")")
+	end
+	local profile = _selected_profile()
+	_log(string.format("operative level=%s gear=%s", tostring(profile and profile.current_level or "?"),
+		tostring(report.gear or "?")))
+	return true
+end
+
+-- Buys the first active credits offer of the personal credits store that the credits balance
+-- covers, as the vendor's purchase button does (vendor_view_base.lua:100-118: price is
+-- discounted_price or amount, state "active"). get_credits_store (store_service.lua:229-231) and
+-- purchase_item (:288-307, wallet by price type, then Offer.make_purchase, offer.lua:54-95).
+local function _start_purchase()
+	local purchase = { state = "pending" }
+	_purchase = purchase
+	local credits = _state_report.wallets and _wallet_amount(_state_report.wallets, "credits")
+	if not credits then
+		purchase.state, purchase.reason = "failed", "credits balance unknown"
+		return
+	end
+
+	local store = Managers.data_service.store
+	store:get_credits_store():next(function(catalogue)
+		local offers = catalogue and catalogue.offers or {}
+		for i, offer in ipairs(offers) do
+			local price = offer.price.amount
+			local amount = price.discounted_price or price.amount
+			if offer.state == "active" and price.type == "credits" and amount <= credits then
+				purchase.text = string.format("offer %d of %d price=%d credits", i, #offers, amount)
+				return store:purchase_item(offer):next(function(result)
+					purchase.state, purchase.items = "bought", #result.items
+				end)
+			end
+		end
+		purchase.state, purchase.reason = "failed", string.format("no affordable active offer of %d", #offers)
+	end):catch(function(error)
+		purchase.state, purchase.reason = "failed", _short_reason(error)
+	end)
+end
+
+-- Echoes the purchase once it resolved; a bought offer starts a second wallet read for the new
+-- balance. True once nothing is left to wait for.
+local function _purchase_done()
+	if not _purchase or _purchase.logged then
+		return true
+	elseif _purchase.state == "pending" then
+		return false
+	end
+
+	_purchase.logged = true
+	if _purchase.state == "bought" then
+		_log(string.format("bought %s; items=%d", _purchase.text, _purchase.items))
+		_start_state_report()
+		return false
+	end
+	_log("purchase failed (" .. _purchase.reason .. ")")
+	return true
+end
+
 local function _drive_menus()
 	if _view_active("title_view") then
 		if not _menu_action_due() or _title_state() ~= "idle" then
@@ -248,11 +380,22 @@ local function _drive_menus()
 	elseif _main_menu_settled() then
 		if not _operative_reported then
 			_report_operative()
+			_start_state_report()
+		end
+		if not _state_report_done() then
+			return
 		end
 		if _plan.select_operative and not _operative_selected then
 			-- The continue waits MENU_RETRY_S, so the new operative's narrative loads first.
 			_last_menu_action_t = _clock
 			_select_operative()
+			return
+		end
+		if _plan.buy_offer and not _purchase then
+			_start_purchase()
+			return
+		end
+		if not _purchase_done() then
 			return
 		end
 		if _plan.stop_at == "main_menu" then
@@ -262,7 +405,13 @@ local function _drive_menus()
 				_log("selection write " .. (_selection_write == "ok" and "succeeded" or "failed"))
 			end
 			_log("reached the main menu")
-			_quit(_selection_write == "failed" and "failed: selection write rejected" or "reached main menu")
+			if _purchase and _purchase.state == "failed" then
+				_quit("failed: purchase failed (" .. _purchase.reason .. ")")
+			elseif _selection_write == "failed" then
+				_quit("failed: selection write rejected")
+			else
+				_quit("reached main menu")
+			end
 			return
 		end
 		if not _menu_action_due() then
@@ -585,7 +734,13 @@ end
 
 local function _return_to_main_menu()
 	if _main_menu_settled() then
-		_report_operative()
+		if not _operative_reported then
+			_report_operative()
+			_start_state_report()
+		end
+		if not _state_report_done() then
+			return
+		end
 		_log("reached the main menu")
 		_quit("returned to main menu")
 		return

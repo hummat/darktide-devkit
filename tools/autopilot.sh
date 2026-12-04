@@ -20,6 +20,8 @@ Usage: tools/autopilot.sh [options]
   --invulnerable         make the local player invulnerable once the mission has settled
   --select-operative N   select the Nth operative of the main menu list (from 1) before continuing;
                          with --stop-at main_menu, write the selection and quit once it resolved
+  --buy-offer credits    at the main menu, buy the first active credits-store offer the credits cover;
+                         the continue (or the --stop-at main_menu quit) waits for the purchase
   --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
   --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
                          (default: the installed order)
@@ -47,6 +49,7 @@ mission_end=quit
 after_end=quit
 invulnerable=false
 select_operative=""
+buy_offer=""
 extra_keys=()
 mods=""
 pre_launch=""
@@ -66,6 +69,7 @@ while [[ $# -gt 0 ]]; do
 	--after-end) after_end="$2"; shift 2 ;;
 	--invulnerable) invulnerable=true; shift ;;
 	--select-operative) select_operative="$2"; shift 2 ;;
+	--buy-offer) buy_offer="$2"; shift 2 ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
@@ -83,6 +87,7 @@ done
 	die "--mission-end takes quit, complete or run_through"
 [[ "$after_end" == quit || "$after_end" == main_menu ]] || die "--after-end takes quit or main_menu"
 [[ -z "$select_operative" || "$select_operative" =~ ^[1-9][0-9]*$ ]] || die "--select-operative takes a number from 1"
+[[ -z "$buy_offer" || "$buy_offer" == credits ]] || die "--buy-offer takes credits"
 for entry in "${extra_keys[@]}"; do
 	# The mod reads one key=value per line with keys of letters, digits and underscores.
 	[[ "$entry" == *=* && "${entry%%=*}" =~ ^[A-Za-z0-9_]+$ && "$entry" != *$'\n'* ]] \
@@ -164,6 +169,7 @@ echo "Mod load order: dmf, $(user_mods "$LOAD_ORDER_FILE" | paste -sd, - | sed '
 	printf 'timeout_s=%s\nstop_at=%s\nduration_s=%s\nmission_end=%s\nafter_end=%s\ninvulnerable=%s\n' \
 		"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
 	[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
+	[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
 	for entry in "${extra_keys[@]}"; do
 		printf '%s\n' "$entry"
 	done
@@ -176,7 +182,7 @@ fi
 
 previous_log="$(newest_log)"
 echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
-	"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable${select_operative:+ select_operative=$select_operative}${extra_keys[*]:+ ${extra_keys[*]}})"
+	"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${extra_keys[*]:+ ${extra_keys[*]}})"
 steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS
 

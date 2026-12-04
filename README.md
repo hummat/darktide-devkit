@@ -73,7 +73,8 @@ tools/autopilot.sh --mods autopilot,SoloPlay --set scenarios=a,b
 | `--mission-end quit\|complete\|run_through` | `mission_end` | `quit` | `complete` wins the mission through the game mode instead of quitting. `run_through` makes the player invulnerable and unkillable and teleports them along the main path at 2 units/s, as the game's Testify run-through does, killing any enemy that holds the player first, so the level flow ends the mission; objectives stalled for 30 s are finished by the autopilot, and only if the mission still has not ended 180 s after the path end is it completed by force (logged as `forced`). |
 | `--after-end quit\|main_menu` | `after_end` | `quit` | `main_menu` exits to the main menu after the end-of-round screen (or the hub stay), then quits. |
 | `--invulnerable` | `invulnerable` | `false` | Makes the local player invulnerable once the mission has settled. |
-| `--select-operative N` | `select_operative` | unset | Selects the Nth operative of the main menu list (from 1) once the menu settles, so the continue saves that selection. With `--stop-at main_menu` the mod saves the selection itself and quits once the save has resolved. Every settled main menu logs `main menu operative <n> of <count>`. |
+| `--select-operative N` | `select_operative` | unset | Selects the Nth operative of the main menu list (from 1) once the menu settles, so the continue saves that selection. With `--stop-at main_menu` the mod saves the selection itself and quits once the save has resolved. Every settled main menu logs `main menu operative <n> of <count>`, then `wallet credits=<n> marks=<n> plasteel=<n> diamantine=<n>` (`?` for a missing currency, `wallet unavailable (<reason>)` when the read fails or takes over 10 s) and `operative level=<n> gear=<n>`. |
+| `--buy-offer credits` | `buy_offer` | unset | At the main menu, after the state echo and any operative selection, buys the first active offer of the personal credits store that the credits balance covers, and logs `bought offer <n> of <count> price=<amount> credits; items=<k>` or `purchase failed (<reason>)`. A bought offer is followed by a second wallet echo. The continue waits for the purchase; with `--stop-at main_menu` the run quits after it, with a `failed:` reason when it failed. |
 | `--set KEY=VALUE` | any | | Extra keys for other mods, read with `get_mod("autopilot").plan_value(KEY)`. |
 
 `--mods a,b,c` replaces the user-mod lines of `mods/mod_load_order.txt` for one run and restores
@@ -81,9 +82,8 @@ the file byte for byte afterwards. `--pre-launch CMD` runs `bash -c CMD` right b
 and aborts on failure. `--on-start CMD` runs once a `Darktide.exe` process exists, with its pid in
 `AUTOPILOT_GAME_PID`, and kills the game if CMD fails. The runner exits 0 when the game quit on its
 own for a reason other than the timeout; quit reasons starting with `failed:` (SoloPlay missing, the
-hub run leaving its path, a missing operative or a rejected selection save) exit 1. `DARKTIDE_DIR`
-and `DARKTIDE_LOG_DIR` override the game
-and console-log directories.
+hub run leaving its path, a missing operative, a rejected selection save or a failed purchase) make
+it exit 1. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game and console-log directories.
 
 Other mods can read the run state through `get_mod("autopilot")`: `is_active()`,
 `plan_value(key)` and `mission_elapsed_s()` (seconds since the mission settled, nil outside a
