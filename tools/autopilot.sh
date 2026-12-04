@@ -10,12 +10,12 @@ Usage: tools/autopilot.sh [options]
   --timeout S            quit the game S seconds after the mod loads, whatever it is doing (default 1200)
   --stop-at X            main_menu: quit once the main menu has settled; mission: start the SoloPlay
                          mission from the main menu; hub: start the Mourningstar locally from the
-                         main menu and stay --duration seconds (default mission)
-  --duration S           seconds in the mission, after it settles, before the mission end action;
-                         with --stop-at hub, seconds in the hub (default 600)
+                         main menu, run the hub checks there and quit (default mission)
+  --duration S           seconds in the mission, after it settles, before the mission end action
+                         (default 600; not used with --stop-at hub)
   --mission-end X        quit: quit the game; complete: win the mission; run_through: teleport the
                          player along the main path until the level flow ends the mission (default quit)
-  --after-end X          once the mission or hub stay has ended, quit: quit the game; main_menu: exit
+  --after-end X          once the mission or hub checks have ended, quit: quit the game; main_menu: exit
                          to the main menu, then quit (default quit)
   --invulnerable         make the local player invulnerable once the mission has settled
   --select-operative N   select the Nth operative of the main menu list (from 1) before continuing;
@@ -212,9 +212,20 @@ done
 log="$(newest_log)"
 echo "Console log: $log"
 
-# The mod quits the game at its own timeout; allow 300 s on top for boot and shutdown.
+# The mod quits the game at its own timeout; allow 300 s on top for boot and shutdown. A game
+# still running 90 s after the mod's quit hangs in native shutdown; it is killed, and the exit
+# status still follows the quit reason.
 killed=false
+quit_seen_t=""
 until ! game_running; do
+	if [[ -z "$quit_seen_t" ]] && grep -q '\[MOD\]\[autopilot\]\[ECHO\] autopilot: quitting (' "$log"; then
+		quit_seen_t=$SECONDS
+	fi
+	if [[ -n "$quit_seen_t" ]] && ((SECONDS - quit_seen_t >= 90)); then
+		echo "game still running 90 s after quitting; killed (native shutdown hang)"
+		pkill -f 'Darktide\.exe' || true
+		break
+	fi
 	if ((SECONDS - launch_t >= timeout + 300)); then
 		echo "Game still running after $((timeout + 300)) s; killing it." >&2
 		pkill -f 'Darktide\.exe' || true

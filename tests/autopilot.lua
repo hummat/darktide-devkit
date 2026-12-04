@@ -21,7 +21,12 @@
 -- StoreService.combined_wallets/get_credits_store/purchase_item store_service.lua:366,229,288,
 -- wallets:by_type store_service.lua:339-364, GearService.fetch_gear gear_service.lua:57,
 -- GameplayStateRun.update/_gameplay_timer_registered and Managers.time:delta_time("gameplay")
--- gameplay_state_run.lua:77,89-91)
+-- gameplay_state_run.lua:77,89-91, PickupSystem._spawned_pickups/despawn_pickup/get_collected_materials
+-- pickup_system.lua:40,1024,1215, Pickups.by_name[...].on_pickup_func pickups.lua:88-92 and
+-- small_metal_pickup.lua:12, Unit.get_data "pickup_type" pickup_unit_template.lua:48,
+-- MissionBoardService.has_cached_progression_data/get_block_reason mission_board_service.lua:178,346,
+-- PlayerProgressionUnlocks player_progression_unlocks.lua:5-8, UIManager.open_view/close_view
+-- ui_manager.lua:591,643)
 -- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
@@ -40,6 +45,27 @@ local end_conditions, unkillable, teleports, path_total, objective_system, mecha
 local kills, menu_view, selections, writes, selection_promise
 local bots, protected, bot_teleports, char_states, disabling, assisted, outcome
 local wallet_amounts, wallet_error, offers, purchases, purchase_promise
+local pickup_system, picked_by, journey_ready, blocked, block_queries, opened, closed, vendor_activates
+
+-- A pickup system with one spawned pickup unit per name; despawn_pickup removes the unit from
+-- _spawned_pickups as the game does, so iterating the live list would skip units.
+local function new_pickup_system(names)
+	local system = { _spawned_pickups = {}, collected = {}, despawned = {} }
+	for i, name in ipairs(names) do
+		system._spawned_pickups[i] = { pickup_type = name }
+	end
+	function system:despawn_pickup(unit)
+		for i, spawned in ipairs(self._spawned_pickups) do
+			if spawned == unit then
+				table.remove(self._spawned_pickups, i)
+				break
+			end
+		end
+		self.despawned[#self.despawned + 1] = unit
+	end
+	function system:get_collected_materials() return self.collected end
+	return system
+end
 
 -- A promise that already resolved (ok) or was rejected: callbacks run at once, as the game's
 -- Promise does for a settled promise; a callback returning a promise hands that one on.
@@ -193,6 +219,7 @@ Application = { quit = function() quits = quits + 1 end }
 Unit = {
 	alive = function(unit) return unit ~= nil end,
 	world_position = function(unit) return unit end,
+	get_data = function(unit, key) return unit[key] end,
 }
 Vector3 = { distance_squared = function(a, b)
 	return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
@@ -258,13 +285,47 @@ end
 package.preload["scripts/settings/damage/damage_profile_templates"] = function()
 	return { default = "default_profile" }
 end
+-- Material pickups register their type and size like register_material_collected
+-- (pickup_system.lua:1084-1096); small_clip is a pickup the collection must leave alone.
+package.preload["scripts/settings/pickup/pickups"] = function()
+	local by_name = {
+		small_clip = { on_pickup_func = function() picked_by[#picked_by + 1] = "small_clip" end },
+	}
+	for name, material in pairs({ small_metal = "plasteel/small", large_metal = "plasteel/large",
+		small_platinum = "diamantine/small", large_platinum = "diamantine/large" }) do
+		local material_type, size = material:match("(%a+)/(%a+)")
+		by_name[name] = { on_pickup_func = function(_, interactor_unit)
+			picked_by[#picked_by + 1] = interactor_unit
+			local sizes = pickup_system.collected[material_type] or {}
+			pickup_system.collected[material_type] = sizes
+			sizes[size] = (sizes[size] or 0) + 1
+		end }
+	end
+	return { by_name = by_name }
+end
+package.preload["scripts/settings/player/player_progression_unlocks"] = function()
+	return { contracts = "requisitorium", cosmetics_vendor = "commissary", crafting = "omnissiah",
+		credits_vendor = "armoury" }
+end
 Managers = {
-	time = { delta_time = function(_, timer) return timer == "gameplay" and 1 or nil end },
+	time = {
+		delta_time = function(_, timer) return timer == "gameplay" and 1 or nil end,
+		time = function(_, timer) return timer == "gameplay" and 0 or nil end,
+	},
 	ui = {
 		view_active = function(_, name) return views[name] == true end,
 		view_instance = function(_, name)
 			if name == "main_menu_view" then return menu_view end
 			return name == "title_view" and { _parent = { state = function() return title_state end } } or nil
+		end,
+		open_view = function(_, name, _, _, _, _, context)
+			opened[#opened + 1] = { name = name, context = context }
+			views[name] = vendor_activates
+			return true
+		end,
+		close_view = function(_, name)
+			closed[#closed + 1] = name
+			views[name] = false
 		end,
 	},
 	event = { trigger = function(_, name) events[#events + 1] = name end },
@@ -287,7 +348,7 @@ Managers = {
 		complete_game_mode = function() completions = completions + 1 end,
 		end_conditions_met = function() return end_conditions end,
 		end_conditions_met_outcome = function() return end_conditions and outcome or nil end,
-	} },
+	}, extension = { system = function(_, name) return name == "pickup_system" and pickup_system or nil end } },
 	multiplayer_session = {
 		leave = function(_, reason) leaves[#leaves + 1] = reason end,
 		boot_singleplayer_session = function() mechanism_calls[#mechanism_calls + 1] = "boot" end,
@@ -314,6 +375,13 @@ Managers = {
 			end,
 		},
 		gear = { fetch_gear = function() return settled(true, { g1 = {}, g2 = {} }) end },
+		mission_board = {
+			has_cached_progression_data = function() return journey_ready end,
+			get_block_reason = function(_, kind, key)
+				block_queries[#block_queries + 1] = kind .. ":" .. key
+				return blocked[key]
+			end,
+		},
 	},
 	mechanism = {
 		change_mechanism = function(_, name) mechanism_calls[#mechanism_calls + 1] = "change_mechanism " .. name end,
@@ -334,6 +402,8 @@ local function load(plan_text)
 	selection_promise = pending()
 	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
 	offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, nil
+	pickup_system, picked_by = new_pickup_system({}), {}
+	journey_ready, blocked, block_queries, opened, closed, vendor_activates = false, {}, {}, {}, {}, true
 	objective_system = new_objective_system()
 	CLASS = { StateMainMenu = { update = function() return nil end } }
 	gameplay_run = { update = function() end }
@@ -602,12 +672,35 @@ views.main_menu_view = true
 run(6)
 check(quits == 1 and has_echo("autopilot: quitting (failed: mission lost)"), "lost mission did not fail at the main menu")
 
--- stop_at=hub: the main menu continue boots the hub, the run dwells duration_s there and quits.
-load("stop_at=hub\nduration_s=30\ntimeout_s=1000")
+-- run_through collects the level's material pickups once for the local player, leaves other
+-- pickups alone, and reports the mission's materials at its end.
+load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+pickup_system = new_pickup_system({ "small_metal", "small_clip", "large_platinum", "large_metal" })
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+run(50)
+check(#picked_by == 0, "collected before the run-through")
+run(1)
+check(has_echo("autopilot: collected materials plasteel=2 diamantine=1") and #picked_by == 3
+	and picked_by[1] == player_unit and picked_by[2] == player_unit and picked_by[3] == player_unit,
+	"materials not collected for the player")
+check(#pickup_system.despawned == 3 and #pickup_system._spawned_pickups == 1
+	and pickup_system._spawned_pickups[1].pickup_type == "small_clip", "wrong pickups despawned")
+run(5)
+check(#picked_by == 3 and count(echoes, "autopilot: collected materials plasteel=2 diamantine=1") == 1,
+	"materials collected twice")
+end_conditions = true
+run(1)
+check(has_echo("autopilot: mission materials plasteel=2 diamantine=1"), "mission materials not reported")
+
+-- stop_at=hub: the main menu continue boots the hub; there the run waits for the journey data,
+-- reports the facilities, buys, opens the credits vendor for HUB_VIEW_SHOWN_S and quits.
+load("stop_at=hub\nbuy_offer=credits\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
 check(has_echo("autopilot: starting the hub locally") and count(events, "event_state_main_menu_continue") == 1
-	and solo_play_starts == 0, "hub not started from the main menu")
+	and solo_play_starts == 0 and #purchases == 0, "hub not started from the main menu, or bought there")
 local main_menu = { _continue = true, _waiting_for_synchronizations = function() return false, false end }
 check(CLASS.StateMainMenu.update(main_menu, 0, 0) == "StateLoading", "StateMainMenu did not return the hub loading")
 check(table.concat(mechanism_calls, ",") == "boot,change_mechanism hub,trigger_event all_players_ready",
@@ -618,10 +711,66 @@ end
 views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
 run(1)
 check(has_echo("autopilot: hub reached") and quits == 0, "hub not reached")
-run(29)
-check(quits == 0, "left the hub before duration_s")
+run(5)
+check(not has_echo("hub facility") and #opened == 0, "facilities checked before the journey data loaded")
+journey_ready, blocked = true, { omnissiah = "loc_narrative_unknown_lock_reason" }
 run(1)
-check(quits == 1 and has_echo("autopilot: quitting (hub duration reached)"), "hub dwell did not quit")
+local facility_echoes = {
+	"autopilot: hub facility credits_vendor_background_view unlocked",
+	"autopilot: hub facility crafting_view blocked (loc_narrative_unknown_lock_reason)",
+	"autopilot: hub facility contracts_background_view unlocked",
+	"autopilot: hub facility cosmetics_vendor_background_view unlocked",
+}
+for i = 2, #facility_echoes do
+	local before, after = echo_index(facility_echoes[i - 1]), echo_index(facility_echoes[i])
+	check(before and after and before < after, "facility echo missing or out of order: " .. facility_echoes[i])
+end
+check(table.concat(block_queries, ",") == "hub_facility:armoury,hub_facility:omnissiah,hub_facility:requisitorium,"
+	.. "hub_facility:commissary", "block reasons not asked as the view interaction does")
+run(3)
+local hub_bought = echo_index("autopilot: bought offer 1 of 1 price=300 credits; items=1")
+local hub_balance = echo_index("autopilot: wallet credits=700 marks=50 plasteel=7 diamantine=?")
+check(hub_bought and hub_balance and hub_bought < hub_balance and #purchases == 1, "hub purchase not reported")
+check(#opened == 1 and opened[1].name == "credits_vendor_background_view" and opened[1].context.hub_interaction == true,
+	"vendor not opened like the hub interaction")
+run(1)
+check(has_echo("autopilot: hub view credits_vendor_background_view opened"), "vendor open not reported")
+run(4)
+check(#closed == 0 and quits == 0, "vendor closed early")
+run(1)
+check(#closed == 1 and closed[1] == "credits_vendor_background_view", "vendor not closed")
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "hub checks did not quit")
+
+-- Missing journey data and a vendor that never opens are reported; the checks still finish.
+load("stop_at=hub\ntimeout_s=1000")
+vendor_activates = false
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(1)
+run(29)
+check(not has_echo("hub journey data missing"), "journey data given up before 30 s")
+run(1)
+check(has_echo("autopilot: hub journey data missing") and #block_queries == 0, "missing journey data not reported")
+run(1)
+check(#opened == 1 and #purchases == 0, "vendor not opened or bought without buy_offer")
+run(10)
+check(has_echo("autopilot: hub view credits_vendor_background_view failed (not active after 10 s)"),
+	"vendor open failure not reported")
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "hub checks did not quit")
+
+-- A failed hub purchase fails the run.
+load("stop_at=hub\nbuy_offer=credits\ntimeout_s=1000")
+offers = { credits_offer("active", 5000) }
+journey_ready = true
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(4)
+check(quits == 1 and has_echo("autopilot: quitting (failed: purchase failed (no affordable active offer of 1))")
+	and #opened == 0, "failed hub purchase not a failure")
 
 -- stop_at=hub ends the run on StateError instead of waiting for the timeout.
 load("stop_at=hub\ntimeout_s=1000")

@@ -18,6 +18,19 @@ local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/missi
 local GAMEPLAY_STATE_RUN_PATH = "scripts/game_states/game/gameplay_sub_states/gameplay_state_run"
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
 local HUB_PATH_STATES = { StateLoading = true, StateGameplay = true }
+-- Material pickups by pickup name (settings/pickup/pickups/consumable/{small,large}_{metal,platinum}_pickup.lua:
+-- their on_pickup_func registers plasteel or diamantine).
+local MATERIAL_PICKUPS = { small_metal = "plasteel", large_metal = "plasteel", small_platinum = "diamantine",
+	large_platinum = "diamantine" }
+-- Hub facilities and their PlayerProgressionUnlocks keys (view_interaction.lua:13-18).
+local HUB_FACILITIES = { "credits_vendor_background_view", "crafting_view", "contracts_background_view",
+	"cosmetics_vendor_background_view" }
+local HUB_FACILITY_UNLOCKS = { credits_vendor_background_view = "credits_vendor", crafting_view = "crafting",
+	contracts_background_view = "contracts", cosmetics_vendor_background_view = "cosmetics_vendor" }
+local HUB_VENDOR_VIEW = "credits_vendor_background_view"
+local HUB_JOURNEY_WAIT_S = 30 -- for the journey data once the player stands in the hub
+local HUB_VIEW_WAIT_S = 10 -- for the vendor view to become active
+local HUB_VIEW_SHOWN_S = 5 -- the vendor view stays open this long
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
 }
@@ -80,6 +93,10 @@ local _flow_end_logged
 local _hub_phase
 local _hub_booted
 local _hub_reached_t
+-- stop_at=hub checks once the hub is reached: "journey", "wallet", "open", "shown", "done"
+local _hub_step
+local _hub_step_t
+local _materials_collected -- run_through: the level's material pickups were collected
 
 local function _log(message)
 	mod:echo("autopilot: " .. message)
@@ -396,7 +413,8 @@ local function _drive_menus()
 			_select_operative()
 			return
 		end
-		if _plan.buy_offer and not _purchase then
+		-- stop_at=hub buys in the hub instead (_run_hub).
+		if _plan.buy_offer and not _purchase and _plan.stop_at ~= "hub" then
 			_start_purchase()
 			return
 		end
@@ -570,6 +588,53 @@ local function _start_run_through()
 	end
 end
 
+-- Collects the level's spawned plasteel and diamantine pickups for the local player the way a
+-- successful pickup interaction does (pickup_interaction.lua:8-31): the pickup's on_pickup_func,
+-- then despawn_pickup (pickup_system.lua:1024-1054). The pickup name is the unit's "pickup_type"
+-- data (pickup_unit_template.lua:48), looked up in Pickups.by_name (pickups.lua:88-92). The list is
+-- PickupSystem._spawned_pickups (pickup_system.lua:40, :998), copied first because
+-- despawn_pickup removes from it. Counts are pickups, not material amounts.
+local function _collect_materials()
+	local player_unit = _local_player_unit()
+	if not player_unit then
+		return
+	end
+
+	_materials_collected = true
+	local Pickups = require("scripts/settings/pickup/pickups")
+	local pickup_system = Managers.state.extension:system("pickup_system")
+	-- The gameplay time GameplayStateRun.update reads (gameplay_state_run.lua:90).
+	local t = Managers.time:time("gameplay")
+	local units = {}
+	for i, unit in ipairs(pickup_system._spawned_pickups) do
+		units[i] = unit
+	end
+
+	local counts = { plasteel = 0, diamantine = 0 }
+	for _, unit in ipairs(units) do
+		local pickup_name = Unit.get_data(unit, "pickup_type")
+		local material = MATERIAL_PICKUPS[pickup_name]
+		if material then
+			local pickup_data = Pickups.by_name[pickup_name]
+			pickup_data.on_pickup_func(unit, player_unit, pickup_data, t)
+			pickup_system:despawn_pickup(unit)
+			counts[material] = counts[material] + 1
+		end
+	end
+	_log(string.format("collected materials plasteel=%d diamantine=%d", counts.plasteel, counts.diamantine))
+end
+
+-- Materials the mission registered (PickupSystem.get_collected_materials, pickup_system.lua:1215;
+-- register_material_collected counts per type and size, :1084-1096).
+local function _log_mission_materials()
+	local collected = Managers.state.extension:system("pickup_system"):get_collected_materials()
+	local function total(sizes)
+		return sizes and (sizes.small or 0) + (sizes.large or 0) or 0
+	end
+	_log(string.format("mission materials plasteel=%d diamantine=%d", total(collected.plasteel),
+		total(collected.diamantine)))
+end
+
 -- Every disabling state records its enemy in the disabled_character_state component and clears it
 -- on exit (player_character_state_pounced.lua:60-63,93-96, _netted.lua:97-99, _consumed.lua:77,
 -- _grabbed.lua:69, _mutant_charged.lua:63, _vortex_grabbed.lua:68, _warp_grabbed.lua:56; read as
@@ -694,6 +759,7 @@ local function _run_through(dt)
 			local outcome = game_mode:end_conditions_met_outcome()
 			_log(string.format("mission ended by %s (%s)", _completion_requested and "the forced completion"
 				or "the level flow", tostring(outcome)))
+			_log_mission_materials()
 			if outcome == "lost" then
 				if _plan.after_end == "quit" then
 					_quit("failed: mission lost")
@@ -711,6 +777,9 @@ local function _run_through(dt)
 
 	if not _run_through_t then
 		_start_run_through()
+	end
+	if not _materials_collected then
+		_collect_materials()
 	end
 	_protect_players()
 	if not _free_disabled_players() then
@@ -809,19 +878,80 @@ end
 local function _run_hub()
 	if _hub_phase == "launching" then
 		if _game_mode_name() == "hub" and _local_player_unit() then
-			_hub_phase, _hub_reached_t = "in_hub", _clock
+			_hub_phase, _hub_reached_t, _hub_step = "in_hub", _clock, "journey"
 			_log("hub reached")
 		end
 		return
 	end
 
-	if _clock - _hub_reached_t < _plan.duration_s then
+	local mission_board = Managers.data_service.mission_board
+	if _hub_step == "journey" then
+		-- The mission board's own readiness check (mission_board_view_logic.lua:975,
+		-- mission_board_service.lua:178-180); get_block_reason as ViewInteraction._is_blocked
+		-- asks it for each facility (view_interaction.lua:97-104).
+		if mission_board:has_cached_progression_data() then
+			local PlayerProgressionUnlocks = require("scripts/settings/player/player_progression_unlocks")
+			for _, view_name in ipairs(HUB_FACILITIES) do
+				local block_reason = mission_board:get_block_reason("hub_facility",
+					PlayerProgressionUnlocks[HUB_FACILITY_UNLOCKS[view_name]])
+				if block_reason then
+					_log(string.format("hub facility %s blocked (%s)", view_name, block_reason))
+				else
+					_log(string.format("hub facility %s unlocked", view_name))
+				end
+			end
+		elseif _clock - _hub_reached_t < HUB_JOURNEY_WAIT_S then
+			return
+		else
+			_log("hub journey data missing")
+		end
+		_hub_step = "wallet"
+		_start_state_report()
+		return
+	elseif _hub_step == "wallet" then
+		-- The main menu's wallet echo and purchase, in the hub.
+		if not _state_report_done() then
+			return
+		elseif _plan.buy_offer and not _purchase then
+			_start_purchase()
+			return
+		elseif not _purchase_done() then
+			return
+		elseif _purchase and _purchase.state == "failed" then
+			_quit("failed: purchase failed (" .. _purchase.reason .. ")")
+			return
+		end
+
+		-- Opens the vendor as ViewInteraction._start does without its first-visit video
+		-- (view_interaction.lua:133-153; UIManager.open_view ui_manager.lua:591-621 returns false
+		-- when the view is unavailable or fails its validation).
+		_hub_step, _hub_step_t = "open", _clock
+		if not Managers.ui:open_view(HUB_VENDOR_VIEW, nil, nil, nil, nil, { hub_interaction = true }) then
+			_log(string.format("hub view %s failed (open_view refused)", HUB_VENDOR_VIEW))
+			_hub_step = "done"
+		end
+		return
+	elseif _hub_step == "open" then
+		-- UIManager.view_active (ui_manager.lua:651-653).
+		if _view_active(HUB_VENDOR_VIEW) then
+			_log(string.format("hub view %s opened", HUB_VENDOR_VIEW))
+			_hub_step, _hub_step_t = "shown", _clock
+		elseif _clock - _hub_step_t >= HUB_VIEW_WAIT_S then
+			_log(string.format("hub view %s failed (not active after %d s)", HUB_VENDOR_VIEW, HUB_VIEW_WAIT_S))
+			_hub_step = "done"
+		end
+		return
+	elseif _hub_step == "shown" then
+		if _clock - _hub_step_t >= HUB_VIEW_SHOWN_S then
+			Managers.ui:close_view(HUB_VENDOR_VIEW) -- ui_manager.lua:643-645
+			_hub_step = "done"
+		end
 		return
 	end
 
-	_log("hub duration reached")
+	_log("hub checks done")
 	if _plan.after_end == "quit" then
-		_quit("hub duration reached")
+		_quit("hub checks done")
 		return
 	end
 	_hub_phase = "leaving"
