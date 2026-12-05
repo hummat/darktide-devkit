@@ -142,6 +142,16 @@ resets[#resets + 1] = function()
 		{ id = "a", archetype = "veteran" } } }
 end
 
+-- claim_penances: the penances the backend lists a reward bundle for, the penance track's tier
+-- xpLimits, the account's state in the track, the claims made in order and the gear registered;
+-- fail names a call that is rejected or answers without rewards.
+local PENANCE_TRACK = "dec942ce-b6ba-439c-95e2-022c5d71394d"
+local penance
+resets[#resets + 1] = function()
+	penance = { ids = {}, limits = { 100, 200, 300, 400 }, state = { xpTracked = 0, rewarded = -1 }, claims = {},
+		gear = {}, fail = {} }
+end
+
 -- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
 -- upload's promise would (character_create.lua:1448-1463).
 local function new_character_create()
@@ -434,7 +444,10 @@ package.preload["scripts/settings/player/player_progression_unlocks"] = function
 		credits_vendor = "armoury" }
 end
 package.preload["scripts/backend/master_items"] = function()
-	return { get_item = function(id) return id ~= "unknown" and { name = id } or nil end }
+	return {
+		get_item = function(id) return id ~= "unknown" and { name = id } or nil end,
+		item_exists = function(id) return id ~= "unknown" end,
+	}
 end
 -- Veteran unlocks: w1 at level 1, w3 at 3, w4 at 4, w20 at 20 (the test operative is level 12).
 package.preload["scripts/settings/weapon_unlock/weapon_unlock_settings"] = function()
@@ -450,6 +463,8 @@ package.preload["scripts/utilities/items"] = function()
 		get_expertise_multiplier = function() return 10 end,
 		expertise_level = function(item) return tostring(item.expertise or 0), item.expertise ~= nil end,
 		trait_category = function(item) return item.trait_category end,
+		register_reward = function(id, gear_id) penance.gear[#penance.gear + 1] = id .. "=" .. gear_id end,
+		register_track_reward = function(reward) penance.gear[#penance.gear + 1] = reward.id .. "=" .. reward.gearId end,
 	}
 end
 package.preload["scripts/utilities/mastery"] = function()
@@ -649,15 +664,54 @@ Managers = {
 		end_conditions_met = function() return end_conditions end,
 		end_conditions_met_outcome = function() return end_conditions and outcome or nil end,
 	}, extension = { system = function(_, name) return name == "pickup_system" and pickup_system or nil end } },
-	backend = { interfaces = { characters = { fetch = function()
-		if roster.error then return settled(false, roster.error) end
-		return settled(true, roster.characters)
-	end } } },
+	backend = { interfaces = {
+		characters = { fetch = function()
+			if roster.error then return settled(false, roster.error) end
+			return settled(true, roster.characters)
+		end },
+		player_rewards = {
+			get_penance_rewards_by_source = function()
+				if penance.fail.fetch then return settled(false, { code = 503 }) end
+				local rewards = {}
+				for i, id in ipairs(penance.ids) do
+					rewards[i] = { penance_id = id, reward_bundle = { id = "bundle_" .. id, sourceInfo = { sourceIdentifier = id } } }
+				end
+				return settled(true, rewards)
+			end,
+			claim_bundle_reward = function(_, bundle_id)
+				local id = bundle_id:gsub("^bundle_", "")
+				penance.claims[#penance.claims + 1] = bundle_id
+				if penance.fail[id] == "reject" then return settled(false, { code = 409 }) end
+				if penance.fail[id] == "empty" then return settled(true, { body = {} }) end
+				return settled(true, { body = { rewards = { { type = "track-xp", xp = 10 },
+					{ type = "item", id = id == "p_unknown" and "unknown" or "item_" .. id, gearId = "gear_" .. id } } } })
+			end,
+		},
+		tracks = {
+			get_track_state = function(_, track_id)
+				return settled(true, track_id == PENANCE_TRACK and penance.state ~= "missing"
+					and { state = penance.state } or nil)
+			end,
+			claim_track_tier = function(_, track_id, tier)
+				penance.claims[#penance.claims + 1] = track_id == PENANCE_TRACK and "tier " .. tier or "other track"
+				if penance.fail[tier] == "reject" then return settled(false, { code = 500 }) end
+				if penance.fail[tier] == "empty" then return settled(true, { body = {} }) end
+				return settled(true, { body = { rewards = { { type = "item", id = "tier_item", gearId = "gear_tier_" .. tier } } } })
+			end,
+		},
+	} },
 	multiplayer_session = {
 		leave = function(_, reason) leaves[#leaves + 1] = reason end,
 		boot_singleplayer_session = function() mechanism_calls[#mechanism_calls + 1] = "boot" end,
 	},
 	data_service = {
+		penance_track = { get_track = function(_, track_id)
+			local tiers = {}
+			for i, limit in ipairs(penance.limits) do
+				tiers[i] = { xpLimit = limit, rewards = {} }
+			end
+			return settled(true, track_id == PENANCE_TRACK and { tiers = tiers } or nil)
+		end },
 		account = { set_selected_character_id = function(_, character_id)
 			writes[#writes + 1] = character_id
 			return selection_promise
@@ -849,18 +903,21 @@ check(files[PLAN_PATH] == nil, "plan file not deleted")
 check(has_echo("autopilot: invalid timeout_s 'abc', using 1200"), "invalid number not reported")
 check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid choice not reported")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
-	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
+	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, missions=1)"),
 	"plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
 load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
-	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
+	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, missions=1)"),
 	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_archetype=veteran:2\n")
-check(has_echo("invulnerable=false, select_archetype=veteran:2, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, select_archetype=veteran:2, equip_bought=false, buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, missions=1)"),
 	"select_archetype not parsed")
 for _, value in ipairs({ "veteran:0", "veteran:", "space_marine", "2" }) do
 	load("select_archetype=" .. value .. "\n")
@@ -868,7 +925,8 @@ for _, value in ipairs({ "veteran:0", "veteran:", "space_marine", "2" }) do
 		"invalid select_archetype not reported: " .. value)
 end
 load("create_operative=ogryn\n")
-check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, contracts=false, create_operative=ogryn, missions=1)"),
+check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, create_operative=ogryn, missions=1)"),
 	"create_operative not parsed")
 load("missions=0\n")
 check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
@@ -1414,7 +1472,8 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 -- buy_offer=credits with stop_at=main_menu: buys the first active offer the credits cover, then quits
 -- once the purchase resolved and a second wallet echo shows the new balance.
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, missions=1)"),
 	"buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
@@ -1489,7 +1548,8 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 -- in its order (highest unlock level first), buys the first one the operative's level unlocks, the
 -- credits cover and that is active.
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, missions=1)"),
 	"buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
@@ -1512,7 +1572,8 @@ check(#purchases == 0 and has_echo(
 
 -- equip_bought needs buy_offer: without it the plan is refused before anything runs.
 load("equip_bought=true\ntimeout_s=1000")
-check(has_echo("invulnerable=false, equip_bought=true, buy_blessing=false, talents=false, contracts=false, missions=1)"), "equip_bought not parsed")
+check(has_echo("invulnerable=false, equip_bought=true, buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, missions=1)"), "equip_bought not parsed")
 views.main_menu_view = true
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: equip_bought needs buy_offer)") and #equipping.calls == 0
@@ -1622,7 +1683,8 @@ end
 load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,add_expertise,replace_perk,replace_blessing\n"
 	.. "equip_bought=true\ntimeout_s=1000")
 check(has_echo("buy_offer=credits, equip_bought=true, craft=upgrade_rarity,add_expertise,replace_perk,replace_blessing, "
-	.. "buy_blessing=false, talents=false, contracts=false, missions=1)"), "craft not parsed")
+	.. "buy_blessing=false, talents=false, "
+	.. "claim_penances=false, contracts=false, missions=1)"), "craft not parsed")
 forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a), ["gear-2"] = { name = "other" } }
 forge.results = { crafted(2, 320, 20, perk_a, bless_a), crafted(2, 330, 30, perk_a, bless_a),
 	crafted(2, 335, 30, perk_b, bless_a), crafted(2, 335, 30, perk_b, bless_z) }
@@ -1968,6 +2030,64 @@ run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: talents needs stop_at=hub or hub_mission)"),
 	"talents outside the hub not refused")
 
+-- claim_penances with stop_at=hub: after the talents, every penance the backend lists a bundle for
+-- is claimed, its known item rewards become gear, then the track tiers past the last rewarded one
+-- that the experience reaches, in order (backend tier numbers from 0; tier 0 is claimed here).
+local function run_penances(plan)
+	load("stop_at=hub\nclaim_penances=true\ntimeout_s=1000\n" .. (plan or ""))
+	journey_ready = true
+end
+run_penances("talents=true")
+sage.points = 4
+penance.ids, penance.state = { "p1", "p_unknown" }, { xpTracked = 250, rewarded = 0 }
+run_hub_visit()
+check(table.concat(penance.claims, ",") == "bundle_p1,bundle_p_unknown,tier 1"
+	and table.concat(penance.gear, ",") == "item_p1=gear_p1,tier_item=gear_tier_1", "wrong penances claimed")
+local penances_logged = echo_index("autopilot: penances claimable=2 track_tiers=1")
+check(echo_index("autopilot: talents saved points=3/4 nodes=3 added=3") < penances_logged
+	and penances_logged < echo_index("autopilot: penance claimed p1 items=1")
+	and echo_index("autopilot: penance claimed p_unknown items=0") < echo_index("autopilot: penance track tier 1 claimed")
+	and has_echo("autopilot: quitting (hub checks done)"), "penance claims not logged after the talents")
+
+-- The view caps the track's points at 100 per tier: with two tiers 1000 experience shows as 200
+-- points, so the second tier's xpLimit of 350 is not reached. Without a state nothing is claimable.
+run_penances()
+penance.limits, penance.state = { 100, 350 }, { xpTracked = 1000, rewarded = -1 }
+run_hub_visit()
+check(table.concat(penance.claims, ",") == "tier 0" and has_echo("autopilot: penances claimable=0 track_tiers=1"),
+	"track tiers not claimed as the view allows")
+for _, state in ipairs({ { xpTracked = 99, rewarded = -1 }, { xpTracked = 400, rewarded = 3 }, false }) do
+	run_penances()
+	penance.state = state or nil
+	run_hub_visit()
+	check(#penance.claims == 0 and has_echo("autopilot: penances claimable=0 track_tiers=0")
+		and has_echo("autopilot: quitting (hub checks done)"), "nothing to claim not a pass")
+end
+
+-- A failed fetch, a missing track state and a rejected or empty claim stop the claims and fail
+-- the run after the hub checks.
+for _, case in ipairs({
+	{ "fetch", "fetch failed (503)", "" },
+	{ "state", "no penance track state", "" },
+	{ "p1", "penance p1: 409", "bundle_p1" },
+	{ "p1", "penance p1 returned no rewards", "bundle_p1", "empty" },
+	{ 1, "track tier 1: 500", "bundle_p1,bundle_p2,tier 1" },
+	{ 1, "track tier 1 returned no rewards", "bundle_p1,bundle_p2,tier 1", "empty" },
+}) do
+	run_penances()
+	penance.ids, penance.state = { "p1", "p2" }, { xpTracked = 400, rewarded = 0 }
+	if case[1] == "state" then penance.state = "missing" else penance.fail[case[1]] = case[4] or "reject" end
+	run_hub_visit()
+	check(table.concat(penance.claims, ",") == case[3] and has_echo("autopilot: penances claim failed (" .. case[2] .. ")")
+		and has_echo("autopilot: quitting (failed: penances claim failed (" .. case[2] .. "))"),
+		"penance claim failure not a failure: " .. case[2])
+end
+load("claim_penances=true\ntimeout_s=1000")
+views.main_menu_view = true
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: claim_penances needs stop_at=hub or hub_mission)"),
+	"claim_penances outside the hub not refused")
+
 -- buy_blessing with stop_at=hub: after the wallet echo the masteries are claimed and read again;
 -- the first unlocked mastery by pattern id with points gets the blessing rank that costs the
 -- fewest points, of the blessings with a master item, past the highest bought rank.
@@ -1992,7 +2112,8 @@ local function blessing_masteries()
 		w4_p1 = { points = 5, traits = {} } }
 end
 run_blessing(blessing_masteries(), { w3_p1 = 3 })
-check(has_echo("buy_blessing=true, talents=false, contracts=false"), "buy_blessing not parsed")
+check(has_echo("buy_blessing=true, talents=false, "
+	.. "claim_penances=false, contracts=false"), "buy_blessing not parsed")
 check(table.concat(shop.calls, ",") == "get_all_masteries_by_archetype veteran,check_and_claim_all_masteries_levels,"
 	.. "get_all_masteries_by_archetype veteran,purchase_traits w3_p1 1 bless_c 1 4,get_mastery_by_pattern w3_p1",
 	"blessing not bought as the mastery view does: " .. table.concat(shop.calls, ","))

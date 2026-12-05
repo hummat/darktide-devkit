@@ -51,6 +51,9 @@ Usage: tools/autopilot.sh [options]
                          operative's talent points in the talent builder (the first node it
                          allows, in its layout order) and save them as the inventory does.
                          Needs --stop-at hub or hub_mission
+  --claim-penances       in the hub, after --talents and before --contracts, claim every penance
+                         reward and every penance track tier the penance view would let the player
+                         claim, through the game's own claims. Needs --stop-at hub or hub_mission
   --contracts            in the hub, after the purchase step, open Melk's facility and its contracts
                          option as the player does (the game then fetches or creates the contract)
                          and log the contract's tasks. Needs --stop-at hub or hub_mission
@@ -109,6 +112,7 @@ equip_bought=false
 craft=""
 buy_blessing=false
 talents=false
+claim_penances=false
 contracts=false
 contract_reroll=""
 create_operative=""
@@ -129,8 +133,8 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-archetype | \
-		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --contracts | --contract-reroll | \
-		--create-operative | --missions | --set) plan_options+=("$1") ;;&
+		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
+		--contract-reroll | --create-operative | --missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -144,6 +148,7 @@ while [[ $# -gt 0 ]]; do
 	--craft) craft="$2"; shift 2 ;;
 	--buy-blessing) buy_blessing=true; shift ;;
 	--talents) talents=true; shift ;;
+	--claim-penances) claim_penances=true; shift ;;
 	--contracts) contracts=true; shift ;;
 	--contract-reroll) contract_reroll="$2"; shift 2 ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
@@ -202,6 +207,9 @@ fi
 # The talent builder opens from the inventory; the talents step runs in the hub.
 [[ "$talents" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
 	die "--talents needs --stop-at hub or hub_mission"
+# The penance claims run in the hub after the talents.
+[[ "$claim_penances" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--claim-penances needs --stop-at hub or hub_mission"
 # Melk is a hub facility; the contracts run in the hub after the purchase step.
 [[ "$contracts" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
 	die "--contracts needs --stop-at hub or hub_mission"
@@ -352,6 +360,7 @@ else
 		[[ -z "$craft" ]] || printf 'craft=%s\n' "$craft"
 		printf 'buy_blessing=%s\n' "$buy_blessing"
 		printf 'talents=%s\n' "$talents"
+		printf 'claim_penances=%s\n' "$claim_penances"
 		printf 'contracts=%s\n' "$contracts"
 		[[ -z "$contract_reroll" ]] || printf 'contract_reroll=%s\n' "$contract_reroll"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
