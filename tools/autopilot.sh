@@ -24,9 +24,10 @@ Usage: tools/autopilot.sh [options]
   --select-operative N   select the Nth operative of the main menu list (from 1) before continuing;
                          with --stop-at main_menu, write the selection and quit once it resolved
   --buy-offer X          at the main menu (in the hub with --stop-at hub or hub_mission), buy one
-                         offer with credits. credits: the first active credits-store offer they cover;
+                         offer. credits: the first active credits-store offer the credits cover;
                          armoury: the first Brunt's armoury weapon the armoury view would let the
-                         operative buy (unlocked at its level, credits cover it). The continue (or
+                         operative buy (unlocked at its level, credits cover it); marks: the first
+                         active offer of Melk's requisitions the marks cover. The continue (or
                          the --stop-at main_menu quit) waits for the purchase
   --equip-bought         after --buy-offer bought, equip the first bought item in its first slot
                          through the game's profiles service; the mission start logs that slot of
@@ -37,6 +38,11 @@ Usage: tools/autopilot.sh [options]
                          replace_perk (first perk), replace_blessing (first blessing), sacrifice (into
                          the weapon family's mastery; last, not with --equip-bought). Runs before
                          --equip-bought. Needs --buy-offer and --stop-at hub or hub_mission
+  --contracts            in the hub, after the purchase step, open Melk's facility and its contracts
+                         option as the player does (the game then fetches or creates the contract)
+                         and log the contract's tasks. Needs --stop-at hub or hub_mission
+  --contract-reroll N    with --contracts, reroll the contract's first unfulfilled task N times
+                         through the game's contracts service, as the view's reroll button does
   --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
                          zealot, psyker, ogryn, adamant, broker, cryptic) through the game's creator,
                          named Autopilot, prologue skipped; the game then selects it and goes to the
@@ -86,6 +92,8 @@ select_operative=""
 buy_offer=""
 equip_bought=false
 craft=""
+contracts=false
+contract_reroll=""
 create_operative=""
 missions=1
 extra_keys=()
@@ -104,7 +112,8 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --equip-bought | --craft | --create-operative | --missions | --set) plan_options+=("$1") ;;&
+		--buy-offer | --equip-bought | --craft | --contracts | --contract-reroll | --create-operative | --missions | \
+		--set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -115,6 +124,8 @@ while [[ $# -gt 0 ]]; do
 	--buy-offer) buy_offer="$2"; shift 2 ;;
 	--equip-bought) equip_bought=true; shift ;;
 	--craft) craft="$2"; shift 2 ;;
+	--contracts) contracts=true; shift ;;
+	--contract-reroll) contract_reroll="$2"; shift 2 ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
 	--missions) missions="$2"; shift 2 ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
@@ -146,8 +157,8 @@ fi
 [[ "$missions" =~ ^[1-9][0-9]*$ ]] || die "--missions takes a number from 1"
 [[ "$missions" == 1 || ("$stop_at" == hub_mission && "$after_end" == hub && "$mission_end" != quit) ]] ||
 	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"
-[[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury ]] ||
-	die "--buy-offer takes credits or armoury"
+[[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury || "$buy_offer" == marks ]] ||
+	die "--buy-offer takes credits, armoury or marks"
 [[ "$equip_bought" == false || -n "$buy_offer" ]] || die "--equip-bought needs --buy-offer"
 if [[ -n "$craft" ]]; then
 	craft_op='(upgrade_rarity|add_expertise|replace_perk|replace_blessing|sacrifice)'
@@ -161,6 +172,11 @@ if [[ -n "$craft" ]]; then
 	[[ ",$craft," != *,sacrifice,* || "$equip_bought" == false ]] ||
 		die "--craft sacrifice destroys the item --equip-bought equips"
 fi
+# Melk is a hub facility; the contracts run in the hub after the purchase step.
+[[ "$contracts" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--contracts needs --stop-at hub or hub_mission"
+[[ -z "$contract_reroll" || "$contract_reroll" =~ ^[1-9][0-9]*$ ]] || die "--contract-reroll takes a number from 1"
+[[ -z "$contract_reroll" || "$contracts" == true ]] || die "--contract-reroll needs --contracts"
 if [[ -n "$create_operative" ]]; then
 	[[ "$create_operative" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)$ ]] ||
 		die "--create-operative takes veteran, zealot, psyker, ogryn, adamant, broker or cryptic"
@@ -303,6 +319,8 @@ else
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
 		printf 'equip_bought=%s\n' "$equip_bought"
 		[[ -z "$craft" ]] || printf 'craft=%s\n' "$craft"
+		printf 'contracts=%s\n' "$contracts"
+		[[ -z "$contract_reroll" ]] || printf 'contract_reroll=%s\n' "$contract_reroll"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
 		printf 'missions=%s\n' "$missions"
 		for entry in "${extra_keys[@]}"; do

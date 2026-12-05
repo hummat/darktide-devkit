@@ -51,10 +51,10 @@ local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
-	"equip_bought", "craft", "create_operative", "missions",
+	"equip_bought", "craft", "contracts", "contract_reroll", "create_operative", "missions",
 }
--- Keys that take a whole number from 1; select_operative has no default and stays unset.
-local PLAN_COUNTS = { select_operative = true, missions = true }
+-- Keys that take a whole number from 1; select_operative and contract_reroll have no default and stay unset.
+local PLAN_COUNTS = { select_operative = true, contract_reroll = true, missions = true }
 local PLAN_DEFAULTS = {
 	missions = 1,
 	timeout_s = 1200,
@@ -64,12 +64,13 @@ local PLAN_DEFAULTS = {
 	after_end = "quit",
 	invulnerable = false,
 	equip_bought = false,
+	contracts = false,
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
 	mission_end = { quit = true, complete = true, run_through = true },
 	after_end = { quit = true, main_menu = true, hub = true },
-	buy_offer = { credits = true, armoury = true }, -- no default: unset buys nothing
+	buy_offer = { credits = true, armoury = true, marks = true }, -- no default: unset buys nothing
 	-- No default: unset creates nothing. Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22
 	-- names each archetype after its settings file).
 	create_operative = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
@@ -87,6 +88,11 @@ local CRAFT_OP_NAMES = { upgrade_rarity = true, add_expertise = true, replace_pe
 local CRAFT_SLOTS = { "slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3" }
 local CRAFT_ITEM_TYPES = { "WEAPON_MELEE", "WEAPON_RANGED", "GADGET" }
 local CRAFTING_RECIPES_PATH = "scripts/settings/item/crafting_mechanicus_settings"
+-- contracts: Melk's facility view, the tab view its first intro option opens
+-- (contracts_background_view_definitions.lua:15-32), and how long each of them gets to answer.
+local CONTRACTS_VIEW = "contracts_background_view"
+local CONTRACTS_TAB_VIEW = "contracts_view"
+local CONTRACT_WAIT_S = 10
 
 local _raw_plan
 local _plan
@@ -113,6 +119,10 @@ local _equip
 -- craft: { index, item, op = { state = "pending"|"done"|"failed", args, before, after, item, reason },
 -- failure, finished }; index is the plan's current operation, item the bought item as it is now.
 local _craft
+-- contracts: { step = "open"|"fetch"|"reroll"|"close"|"done", t, data, rerolls, reroll, failure };
+-- data is the contract as the view or the last reroll returned it, reroll the running reroll
+-- { state = "pending"|"ok"|"failed", data, reason }.
+local _contract
 -- mission_end=run_through
 local MainPathQueries
 local PlayerMovement
@@ -142,12 +152,14 @@ local _flow_end_logged
 -- SoloPlay mission is started from the hub.
 local _hub_phase
 local _hub_reached_t
--- stop_at=hub checks once the hub is reached: "journey", "wallet", "next_view", "open", "shown"
+-- stop_at=hub checks once the hub is reached: "journey", "wallet", "contracts", "next_view", "open",
+-- "shown"
 local _hub_step
 local _hub_step_t
 local _hub_failure -- the first failed hub check, the run's quit reason after "failed: "
 local _hub_views -- views the hub checks open in turn, the credits vendor first
 local _hub_view_index -- position in _hub_views of the view being opened or shown
+local _contracts_blocked -- contracts: the facility's block reason from the journey check
 local _materials_collected -- run_through: the level's material pickups were collected
 -- create_operative: nil, then "class_selection", "appearance", "upload", "leaving", "done"
 local _create_step
@@ -453,22 +465,26 @@ local function _armoury_entries(offers, archetype_name)
 end
 
 -- Buys the first offer the vendor's purchase button allows (vendor_view_base.lua:100-118: price is
--- discounted_price or amount, the credits cover it, state "active"); purchase_item
+-- discounted_price or amount, the wallet of its currency covers it, state "active"); purchase_item
 -- (store_service.lua:288-307: wallet by price type, then Offer.make_purchase, offer.lua:54-95).
 -- buy_offer=credits takes the personal credits store (get_credits_store, store_service.lua:229-231)
--- in its order. buy_offer=armoury takes Brunt's armoury (get_credits_goods_store, :233-235, the
--- store the armoury view fetches, credits_goods_vendor_view.lua:149-153) in the view's order, and
+-- in its order. buy_offer=marks takes Melk's requisitions as his marks vendor tab shows them
+-- (MarksVendorView.show_items, marks_vendor_view.lua:20-41: get_marks_store_temporary, the
+-- personal catalogue of marks_store_<archetype>, store_service.lua:249-251, store_names.lua:10)
+-- in its order and pays with marks. buy_offer=armoury takes Brunt's armoury (get_credits_goods_store,
+-- :233-235, the store the armoury view fetches, credits_goods_vendor_view.lua:149-153) in the view's order, and
 -- only weapons the operative's level unlocks, as the view's purchase button
 -- (credits_goods_vendor_view.lua:417-431, item_blueprints.lua:1462-1470: profile.current_level,
--- base_view.lua:294-300). Both stores belong to the local player's archetype
+-- base_view.lua:294-300). All stores belong to the local player's archetype
 -- (store_service.lua:178-186); the main menu sets the selected operative's profile on that player
 -- (state_main_menu.lua:11-16,222-229), the hub's player is the operative.
 local function _start_purchase()
 	local purchase = { state = "pending" }
 	_purchase = purchase
-	local credits = _state_report.wallets and _wallet_amount(_state_report.wallets, "credits")
-	if not credits then
-		purchase.state, purchase.reason = "failed", "credits balance unknown"
+	local currency = _plan.buy_offer == "marks" and "marks" or "credits"
+	local balance = _state_report.wallets and _wallet_amount(_state_report.wallets, currency)
+	if not balance then
+		purchase.state, purchase.reason = "failed", currency .. " balance unknown"
 		return
 	end
 	local armoury = _plan.buy_offer == "armoury"
@@ -482,11 +498,12 @@ local function _start_purchase()
 	local function affordable(offer)
 		local price = offer.price.amount
 		local amount = price.discounted_price or price.amount
-		return offer.state == "active" and price.type == "credits" and amount <= credits and amount
+		return offer.state == "active" and price.type == currency and amount <= balance and amount
 	end
 
 	local store = Managers.data_service.store
-	local catalogue_promise = armoury and store:get_credits_goods_store() or store:get_credits_store()
+	local catalogue_promise = armoury and store:get_credits_goods_store()
+		or currency == "marks" and store:get_marks_store_temporary() or store:get_credits_store()
 	catalogue_promise:next(function(catalogue)
 		local offers = catalogue and catalogue.offers or {}
 		local chosen, text
@@ -504,14 +521,15 @@ local function _start_purchase()
 			for i, offer in ipairs(offers) do
 				local amount = affordable(offer)
 				if amount then
-					chosen, text = offer, string.format("offer %d of %d price=%d credits", i, #offers, amount)
+					chosen, text = offer, string.format("offer %d of %d price=%d %s", i, #offers, amount, currency)
 					break
 				end
 			end
 		end
 		if not chosen then
-			purchase.state, purchase.reason = "failed", string.format("no affordable active %soffer of %d",
-				armoury and "unlocked armoury " or "", #offers)
+			purchase.state = "failed"
+			purchase.reason = currency == "marks" and "no affordable offer" or string.format(
+				"no affordable active %soffer of %d", armoury and "unlocked armoury " or "", #offers)
 			return
 		end
 		purchase.text = text
@@ -521,6 +539,11 @@ local function _start_purchase()
 	end):catch(function(error)
 		purchase.state, purchase.reason = "failed", _short_reason(error)
 	end)
+end
+
+-- A failed purchase's echo and quit reason; buy_offer=marks names its currency.
+local function _purchase_failure()
+	return (_plan.buy_offer == "marks" and "buy marks failed (" or "purchase failed (") .. _purchase.reason .. ")"
 end
 
 -- Echoes the purchase once it resolved; a bought offer starts a second wallet read for the new
@@ -538,7 +561,7 @@ local function _purchase_done()
 		_start_state_report()
 		return false
 	end
-	_log("purchase failed (" .. _purchase.reason .. ")")
+	_log(_purchase_failure())
 	return true
 end
 
@@ -1032,7 +1055,7 @@ local function _drive_menus()
 			end
 			_log("reached the main menu")
 			if _purchase and _purchase.state == "failed" then
-				_quit("failed: purchase failed (" .. _purchase.reason .. ")")
+				_quit("failed: " .. _purchase_failure())
 			elseif _equip and _equip.state == "failed" then
 				_quit("failed: equip failed (" .. _equip.reason .. ")")
 			elseif _selection_write == "failed" then
@@ -1493,6 +1516,143 @@ local function _hub_view_failed(view_name, reason)
 	_hub_step = "next_view"
 end
 
+local function _contract_failed(failure)
+	_log(failure)
+	_contract.failure, _contract.step = failure, "close"
+end
+
+-- The contract as the contracts view lists it (contracts_view.lua:335-427): per task its backend
+-- criteria (taskType; count the target, value the progress: contract_criteria_parser.lua:25-29),
+-- its reward and whether it is fulfilled.
+local function _log_contract(contract)
+	local tasks = contract.tasks or {}
+	local fulfilled = 0
+	for _, task in ipairs(tasks) do
+		fulfilled = task.fulfilled and fulfilled + 1 or fulfilled
+	end
+	_log(string.format("contract tasks=%d fulfilled=%d/%d", #tasks, fulfilled, #tasks))
+	for i, task in ipairs(tasks) do
+		local criteria, reward = task.criteria or {}, task.reward or {}
+		_log(string.format("contract task %d: type=%s count=%s value=%s reward=%s %s%s", i, tostring(criteria.taskType),
+			tostring(criteria.count), tostring(criteria.value), tostring(reward.amount), tostring(reward.type),
+			task.fulfilled and " fulfilled" or ""))
+	end
+end
+
+-- contract_reroll: rerolls the contract's first unfulfilled task as the view's reroll button does
+-- (contracts_view.lua:133-160,480-552): the wallet of the contract's rerollCost type from the
+-- combined wallets, the confirmation only when its balance covers the cost (otherwise the view's
+-- insufficient-funds popup ends it), then ContractsService.reroll_task with the wallet's
+-- lastTransactionId (contracts_service.lua:10-20), which answers with the refreshed contract
+-- (contracts.lua:28-34) and charges the cached wallet (store_service.lua:503-510).
+local function _start_contract_reroll()
+	local reroll = { state = "pending" }
+	_contract.reroll = reroll
+	local task
+	for _, candidate in ipairs(_contract.data.tasks or {}) do
+		if not candidate.fulfilled then
+			task = candidate
+			break
+		end
+	end
+	if not task then
+		reroll.state, reroll.reason = "failed", "no unfulfilled task"
+		return
+	end
+
+	local cost = _contract.data.rerollCost
+	Managers.data_service.store:combined_wallets():next(function(wallets)
+		local wallet = wallets:by_type(cost.type)
+		local balance = wallet and wallet.balance.amount or 0
+		if cost.amount > balance then
+			reroll.state, reroll.reason = "failed", string.format("%s %d below the cost %d", cost.type, balance, cost.amount)
+			return
+		end
+		local character_id = Managers.player:local_player(1):character_id()
+		return Managers.data_service.contracts:reroll_task(character_id, task.id, wallet.lastTransactionId, cost)
+			:next(function(refreshed)
+				if refreshed then
+					reroll.state, reroll.data = "ok", refreshed
+				else
+					reroll.state, reroll.reason = "failed", "no contract in the result"
+				end
+			end)
+	end):catch(function(error)
+		reroll.state, reroll.reason = "failed", _short_reason(error)
+	end)
+end
+
+-- contracts: opens Melk's facility as its hub interaction does and presses its contracts option as
+-- the player does. ContractsBackgroundView.on_enter completes the narrative event
+-- level_unlock_contract_store_visited on the first visit (contracts_background_view.lua:23-31; the
+-- hub asks the backend for a contract only once it is complete, mechanism_hub.lua:76-89); the
+-- option's tab view asks for the current contract with createIfMissing
+-- (ContractsView._fetch_task_list contracts_view.lua:309-321, contracts.lua:6-12). The option
+-- button's hotspot callback is the press (vendor_interaction_view_base.lua:76-86,384,414-418).
+-- True once done; _contract.failure is the hub failure, if any.
+local function _run_contracts()
+	local contract = _contract
+	if not contract then
+		contract = { step = "open", t = _clock, rerolls = 0 }
+		_contract = contract
+		if _contracts_blocked then
+			_contract_failed("contract failed (" .. CONTRACTS_VIEW .. " blocked)")
+		elseif not Managers.ui:open_view(CONTRACTS_VIEW, nil, nil, nil, nil, { hub_interaction = true }) then
+			_contract_failed("contract failed (open_view refused)")
+		end
+		return false
+	end
+
+	local ui_manager = Managers.ui
+	if contract.step == "open" then
+		local view = _view_active(CONTRACTS_VIEW) and ui_manager:view_instance(CONTRACTS_VIEW)
+		local button = view and view._button_widgets and view._button_widgets[1]
+		if button then
+			button.content.hotspot.pressed_callback()
+			contract.step, contract.t = "fetch", _clock
+		elseif _clock - contract.t >= CONTRACT_WAIT_S then
+			_contract_failed(string.format("contract failed (%s not active after %d s)", CONTRACTS_VIEW, CONTRACT_WAIT_S))
+		end
+	elseif contract.step == "fetch" then
+		local tab = ui_manager:view_instance(CONTRACTS_TAB_VIEW)
+		local data = tab and tab._contract_data
+		if data then
+			contract.data, contract.step = data, "reroll"
+			_log_contract(data)
+		elseif _clock - contract.t >= CONTRACT_WAIT_S then
+			_contract_failed(string.format("contract failed (no contract after %d s)", CONTRACT_WAIT_S))
+		end
+	elseif contract.step == "reroll" then
+		local reroll = contract.reroll
+		if reroll and reroll.state == "pending" then
+			return false
+		elseif reroll then
+			contract.reroll = nil
+			local index = contract.rerolls + 1
+			if reroll.state == "failed" then
+				_log(string.format("contract reroll %d: failed (%s)", index, reroll.reason))
+				contract.failure = string.format("contract reroll %d failed (%s)", index, reroll.reason)
+				contract.step = "close"
+				return false
+			end
+			_log(string.format("contract reroll %d: ok", index))
+			contract.rerolls, contract.data = index, reroll.data
+		end
+		if contract.rerolls < (_plan.contract_reroll or 0) then
+			_start_contract_reroll()
+		else
+			if contract.rerolls > 0 then
+				_log_contract(contract.data)
+			end
+			contract.step = "close"
+		end
+	elseif contract.step == "close" then
+		ui_manager:close_view(CONTRACTS_VIEW) -- ui_manager.lua:643-645
+		contract.step = "done"
+	end
+	return contract.step == "done"
+end
+
 local function _run_hub()
 	if _hub_phase == "launching" then
 		if _game_mode_name() == "hub" and _local_player_unit() then
@@ -1518,9 +1678,12 @@ local function _run_hub()
 					_log(string.format("hub facility %s blocked (%s)", view_name, block_reason))
 				else
 					_log(string.format("hub facility %s unlocked", view_name))
-					if view_name ~= HUB_VENDOR_VIEW then
-						_hub_views[#_hub_views + 1] = view_name
-					end
+				end
+				if view_name == CONTRACTS_VIEW and _plan.contracts then
+					-- The contracts step opens it.
+					_contracts_blocked = block_reason
+				elseif view_name ~= HUB_VENDOR_VIEW and not block_reason then
+					_hub_views[#_hub_views + 1] = view_name
 				end
 			end
 		elseif _clock - _hub_reached_t < HUB_JOURNEY_WAIT_S then
@@ -1535,7 +1698,7 @@ local function _run_hub()
 		return
 	elseif _hub_step == "wallet" then
 		-- The main menu's wallet echo, purchase and equip, in the hub; the crafting runs between
-		-- the purchase and the equip.
+		-- the purchase and the equip. Then the contracts, before the facility views.
 		if not _state_report_done() then
 			return
 		elseif _plan.buy_offer and not _purchase then
@@ -1545,14 +1708,20 @@ local function _run_hub()
 			return
 		end
 		if _purchase and _purchase.state == "failed" then
-			_hub_failure = _hub_failure or ("purchase failed (" .. _purchase.reason .. ")")
+			_hub_failure = _hub_failure or _purchase_failure()
 		elseif _craft and _craft.failure then
 			_hub_failure = _hub_failure or _craft.failure
 		elseif _equip and _equip.state == "failed" then
 			_hub_failure = _hub_failure or ("equip failed (" .. _equip.reason .. ")")
 		end
 
-		_hub_step = "next_view"
+		_hub_step = _plan.contracts and "contracts" or "next_view"
+		return
+	elseif _hub_step == "contracts" then
+		if _run_contracts() then
+			_hub_failure = _hub_failure or _contract.failure
+			_hub_step = "next_view"
+		end
 		return
 	elseif _hub_step == "next_view" then
 		-- Opens each view as ViewInteraction._start does without its first-visit video
@@ -1828,6 +1997,10 @@ if _plan then
 		_plan_refusal = "craft sacrifice must be the last operation"
 	elseif sacrifice_at and _plan.equip_bought then
 		_plan_refusal = "craft sacrifice destroys the item equip_bought equips"
+	elseif _plan.contracts and not HUB_STOPS[_plan.stop_at] then
+		_plan_refusal = "contracts needs stop_at=hub or hub_mission"
+	elseif _plan.contract_reroll and not _plan.contracts then
+		_plan_refusal = "contract_reroll needs contracts"
 	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then

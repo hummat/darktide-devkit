@@ -48,7 +48,7 @@ class RunnerOptionTest(unittest.TestCase):
         self.assertIn("--after-end takes quit, main_menu or hub", self.refused("--after-end", "mourningstar"))
 
     def test_unknown_buy_offer(self):
-        self.assertIn("--buy-offer takes credits or armoury", self.refused("--buy-offer", "marks"))
+        self.assertIn("--buy-offer takes credits, armoury or marks", self.refused("--buy-offer", "plasteel"))
 
     def test_equip_bought_without_buy_offer(self):
         self.assertIn("--equip-bought needs --buy-offer", self.refused("--equip-bought"))
@@ -78,6 +78,17 @@ class RunnerOptionTest(unittest.TestCase):
     def test_sacrifice_with_equip_bought(self):
         stderr = self.refused("--stop-at", "hub", "--buy-offer", "credits", "--equip-bought", "--craft", "sacrifice")
         self.assertIn("--craft sacrifice destroys the item --equip-bought equips", stderr)
+
+    def test_contracts_outside_the_hub(self):
+        self.assertIn("--contracts needs --stop-at hub or hub_mission", self.refused("--contracts"))
+
+    def test_contract_reroll_without_contracts(self):
+        stderr = self.refused("--stop-at", "hub", "--contract-reroll", "1")
+        self.assertIn("--contract-reroll needs --contracts", stderr)
+
+    def test_contract_reroll_not_a_count(self):
+        stderr = self.refused("--stop-at", "hub", "--contracts", "--contract-reroll", "0")
+        self.assertIn("--contract-reroll takes a number from 1", stderr)
 
 
 class LogEndTest(unittest.TestCase):

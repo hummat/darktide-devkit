@@ -53,6 +53,14 @@
 -- name/rarity/itemLevel/perks/traits/item_type/parent_pattern/gear_id (master_items.lua:164-215)
 -- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455), and the local player's
 -- CompanionSpawnerExtension.companion_units/should_have_companion companion_spawner_extension.lua:295,319.
+-- Melk: StoreService.get_marks_store_temporary store_service.lua:249 (offers as get_credits_store's),
+-- wallets' lastTransactionId (store_service.lua:470), the contracts option button's
+-- hotspot.pressed_callback in ContractsBackgroundView._button_widgets (vendor_interaction_view_base.lua:
+-- 86,384, contracts_background_view_definitions.lua:15-32) opening contracts_view
+-- (tabbed_menu_view_base.lua:380-421), ContractsView._contract_data (contracts_view.lua:309-321;
+-- tasks' id/criteria.taskType/count/value, reward, fulfilled, the contract's rerollCost:
+-- contracts_view.lua:155-156,400-407, contract_criteria_parser.lua:25-29) and
+-- ContractsService.reroll_task contracts_service.lua:10 (the refreshed contract, contracts.lua:28-34).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
@@ -77,6 +85,24 @@ local equipping
 -- craft: the crafting inventory, the item each operation returns, service calls, recipe checks
 -- and refusals, rejected methods, masteries by family, perk metadata, sticker books
 local forge
+-- contracts and buy_offer=marks: Melk's marks store offers, the contract his contracts tab shows
+-- (nil: it never answers), the refreshed contract each reroll returns, reroll calls, a rejection,
+-- presses of the contracts option and the facility view it is pressed in.
+local melk
+-- Resets of per-feature mock state that load runs.
+local resets = {}
+resets[#resets + 1] = function()
+	forge = { inventory = {}, results = {}, calls = {}, checks = {}, refuse = {}, reject = {}, masteries = {}, perks = {},
+		sticker_books = {} }
+end
+resets[#resets + 1] = function()
+	melk = { marks_offers = {}, refreshed = {}, rerolls = {}, pressed = 0 }
+	local press = function()
+		melk.pressed = melk.pressed + 1
+		views.contracts_view = true
+	end
+	melk.background = { _button_widgets = { { content = { hotspot = { pressed_callback = press } } } } }
+end
 
 -- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
 -- upload's promise would (character_create.lua:1448-1463).
@@ -436,6 +462,8 @@ Managers = {
 			if name == "main_menu_view" then return menu_view end
 			if name == "class_selection_view" then return class_view end
 			if name == "character_appearance_view" then return appearance_view end
+			if name == "contracts_background_view" and views[name] then return melk.background end
+			if name == "contracts_view" and views[name] then return { _contract_data = melk.contract } end
 			return name == "title_view" and { _parent = { state = function() return title_state end } } or nil
 		end,
 		open_view = function(_, name, _, _, _, _, context)
@@ -496,18 +524,26 @@ Managers = {
 				if wallet_error then return settled(false, wallet_error) end
 				return settled(true, { by_type = function(_, wallet_type)
 					local amount = wallet_amounts[wallet_type]
-					return amount and { balance = { type = wallet_type, amount = amount } }
+					return amount and { balance = { type = wallet_type, amount = amount }, lastTransactionId = 7 }
 				end })
 			end,
 			get_credits_store = function() return settled(true, { offers = offers }) end,
 			get_credits_goods_store = function() return settled(true, { offers = armoury_offers }) end,
+			get_marks_store_temporary = function() return settled(true, { offers = melk.marks_offers }) end,
 			purchase_item = function(_, offer)
 				purchases[#purchases + 1] = offer
 				if purchase_promise then return purchase_promise end
-				wallet_amounts.credits = wallet_amounts.credits - offer.price.amount.amount
+				local price = offer.price.amount
+				wallet_amounts[price.type] = wallet_amounts[price.type] - price.amount
 				return settled(true, { items = { {} } })
 			end,
 		},
+		contracts = { reroll_task = function(_, character_id, task_id, last_transaction_id, reroll_cost)
+			melk.rerolls[#melk.rerolls + 1] = table.concat({ character_id, task_id, last_transaction_id, reroll_cost.amount },
+				" ")
+			if melk.reject then return settled(false, melk.reject) end
+			return settled(true, table.remove(melk.refreshed, 1))
+		end },
 		gear = {
 			fetch_gear = function() return settled(true, { g1 = {}, g2 = {} }) end,
 			fetch_inventory = function(_, character_id, slots, item_types)
@@ -586,8 +622,9 @@ local function load(plan_text)
 	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
 	offers, armoury_offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, {}, nil
 	equipping = { loadout = {}, calls = {}, host = false, synced = {} }
-	forge = { inventory = {}, results = {}, calls = {}, checks = {}, refuse = {}, reject = {}, masteries = {}, perks = {},
-		sticker_books = {} }
+	for _, reset in ipairs(resets) do
+		reset()
+	end
 	pickup_system, picked_by = new_pickup_system({}), {}
 	journey_ready, blocked, block_queries, opened, closed, vendor_activates = false, {}, {}, {}, {}, true
 	objective_system = new_objective_system()
@@ -632,21 +669,23 @@ check(files[PLAN_PATH] == nil, "plan file not deleted")
 check(has_echo("autopilot: invalid timeout_s 'abc', using 1200"), "invalid number not reported")
 check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid choice not reported")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
-	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, missions=1)"), "plan loaded line wrong")
+	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, contracts=false, missions=1)"),
+	"plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
 load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
-	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, missions=1)"),
+	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, contracts=false, missions=1)"),
 	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_operative=2\n")
-check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, missions=1)"), "select_operative not parsed")
+check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, contracts=false, missions=1)"),
+	"select_operative not parsed")
 load("select_operative=0\n")
 check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
 load("create_operative=ogryn\n")
-check(has_echo("invulnerable=false, equip_bought=false, create_operative=ogryn, missions=1)"),
+check(has_echo("invulnerable=false, equip_bought=false, contracts=false, create_operative=ogryn, missions=1)"),
 	"create_operative not parsed")
 load("missions=0\n")
 check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
@@ -1178,7 +1217,8 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 -- buy_offer=credits with stop_at=main_menu: buys the first active offer the credits cover, then quits
 -- once the purchase resolved and a second wallet echo shows the new balance.
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, missions=1)"), "buy_offer not parsed")
+check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, contracts=false, missions=1)"),
+	"buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
 purchase_promise = pending()
@@ -1223,7 +1263,7 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 -- in its order (highest unlock level first), buys the first one the operative's level unlocks, the
 -- credits cover and that is active.
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, missions=1)"),
+check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, contracts=false, missions=1)"),
 	"buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
@@ -1246,7 +1286,7 @@ check(#purchases == 0 and has_echo(
 
 -- equip_bought needs buy_offer: without it the plan is refused before anything runs.
 load("equip_bought=true\ntimeout_s=1000")
-check(has_echo("invulnerable=false, equip_bought=true, missions=1)"), "equip_bought not parsed")
+check(has_echo("invulnerable=false, equip_bought=true, contracts=false, missions=1)"), "equip_bought not parsed")
 views.main_menu_view = true
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: equip_bought needs buy_offer)") and #equipping.calls == 0
@@ -1356,7 +1396,7 @@ end
 load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,add_expertise,replace_perk,replace_blessing\n"
 	.. "equip_bought=true\ntimeout_s=1000")
 check(has_echo("buy_offer=credits, equip_bought=true, craft=upgrade_rarity,add_expertise,replace_perk,replace_blessing, "
-	.. "missions=1)"), "craft not parsed")
+	.. "contracts=false, missions=1)"), "craft not parsed")
 forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a), ["gear-2"] = { name = "other" } }
 forge.results = { crafted(2, 320, 20, perk_a, bless_a), crafted(2, 330, 30, perk_a, bless_a),
 	crafted(2, 335, 30, perk_b, bless_a), crafted(2, 335, 30, perk_b, bless_z) }
@@ -1499,6 +1539,129 @@ for plan, refusal in pairs({
 	run(1)
 	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")") and #purchases == 0,
 		"craft plan not refused: " .. refusal)
+end
+
+-- buy_offer=marks buys the first offer of Melk's requisitions the marks cover, and logs it as a
+-- credits purchase; none affordable fails the run.
+local function marks_offer(state, amount)
+	return { state = state, price = { amount = { type = "marks", amount = amount } } }
+end
+load("stop_at=main_menu\nbuy_offer=marks\ntimeout_s=1000")
+melk.marks_offers = { marks_offer("completed", 10), marks_offer("active", 80), credits_offer("active", 30),
+	marks_offer("active", 40) }
+views.main_menu_view = true
+run(40)
+check(#purchases == 1 and purchases[1] == melk.marks_offers[4], "bought an owned, unaffordable or credits offer for marks")
+check(has_echo("autopilot: bought offer 4 of 4 price=40 marks; items=1")
+	and has_echo("autopilot: wallet credits=1000 marks=10 plasteel=7 diamantine=?")
+	and has_echo("autopilot: quitting (reached main menu)"), "marks purchase not reported")
+load("stop_at=main_menu\nbuy_offer=marks\ntimeout_s=1000")
+melk.marks_offers = { marks_offer("active", 80) }
+views.main_menu_view = true
+run(7)
+check(#purchases == 0 and has_echo("autopilot: buy marks failed (no affordable offer)")
+	and has_echo("autopilot: quitting (failed: buy marks failed (no affordable offer))"), "unaffordable marks store not a failure")
+
+-- contracts in the hub: after the wallet step Melk's facility opens as its hub interaction does,
+-- its contracts option is pressed, the tab's contract is logged without ids, then each reroll
+-- takes the first unfulfilled task with the reroll wallet's last transaction and the contract is
+-- logged again. The facility is not visited again among the other facilities.
+local function contract_task(task_type, target, value, reward, fulfilled, id)
+	return { id = id, criteria = { taskType = task_type, count = target, value = value },
+		reward = { type = "marks", amount = reward }, fulfilled = fulfilled }
+end
+local function new_contract(...)
+	return { tasks = { ... }, rerollCost = { type = "marks", amount = 20 }, reward = { type = "marks", amount = 500 } }
+end
+local done_task = contract_task("KillMinions", 100, 100, 50, true, "t1")
+local boss_task = contract_task("KillBosses", 2, 0, 60, false, "t3")
+local function run_contracts(plan)
+	load("stop_at=hub\ncontracts=true\n" .. plan .. "timeout_s=1000")
+	melk.contract = new_contract(done_task, contract_task("CollectPickup", 5, 1, 40, false, "t2"), boss_task)
+	melk.refreshed = { new_contract(done_task, contract_task("CompleteMissions", 3, 0, 70, false, "t4"), boss_task),
+		new_contract(done_task, contract_task("BlockDamage", 500, 0, 30, false, "t5"), boss_task) }
+	journey_ready = true
+	blocked = { omnissiah = "loc_narrative_unknown_lock_reason", commissary = "loc_narrative_unknown_lock_reason" }
+end
+local function run_hub_visit()
+	views.main_menu_view = true
+	run(6)
+	views.main_menu_view, game_mode_name, player_unit, menu_view = false, "hub", {}, nil
+	run(40)
+end
+run_contracts("contract_reroll=2\n")
+run_hub_visit()
+check(has_echo("contracts=true, contract_reroll=2, missions=1)"), "contracts not parsed")
+check(opened[1] and opened[1].name == "contracts_background_view" and opened[1].context.hub_interaction
+	and melk.pressed == 1 and #opened == 3 and opened[2].name == "credits_vendor_background_view"
+	and closed[1] == "contracts_background_view", "contracts facility not visited once before the other views")
+check(table.concat(melk.rerolls, ",") == "char-1 t2 7 20,char-1 t4 7 20", "rerolls not of the first unfulfilled task")
+local contract_lines = {
+	"autopilot: contract tasks=3 fulfilled=1/3",
+	"autopilot: contract task 1: type=KillMinions count=100 value=100 reward=50 marks fulfilled",
+	"autopilot: contract task 2: type=CollectPickup count=5 value=1 reward=40 marks",
+	"autopilot: contract task 3: type=KillBosses count=2 value=0 reward=60 marks",
+	"autopilot: contract reroll 1: ok",
+	"autopilot: contract reroll 2: ok",
+	"autopilot: contract tasks=3 fulfilled=1/3",
+	"autopilot: contract task 2: type=BlockDamage count=500 value=0 reward=30 marks",
+}
+local contract_at = echo_index("autopilot: wallet credits=1000 marks=50 plasteel=7 diamantine=?")
+for _, line in ipairs(contract_lines) do
+	local index
+	for i = (contract_at or #echoes) + 1, #echoes do
+		if echoes[i] == line then
+			index = i
+			break
+		end
+	end
+	check(index, "contract line missing or out of order: " .. line)
+	contract_at = index
+end
+check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "contracts hub run did not pass")
+
+-- A reroll the marks do not cover never reaches the backend (the view's insufficient-funds popup);
+-- that and a rejected reroll fail the run after the hub checks, as does a fully fulfilled contract.
+run_contracts("contract_reroll=1\n")
+wallet_amounts.marks = 10
+run_hub_visit()
+check(#melk.rerolls == 0 and has_echo("autopilot: contract reroll 1: failed (marks 10 below the cost 20)")
+	and closed[1] == "contracts_background_view" and #opened == 3
+	and has_echo("autopilot: quitting (failed: contract reroll 1 failed (marks 10 below the cost 20))"),
+	"unaffordable reroll not refused")
+run_contracts("contract_reroll=1\n")
+melk.reject = { code = 409 }
+run_hub_visit()
+check(#melk.rerolls == 1 and has_echo("autopilot: quitting (failed: contract reroll 1 failed (409))"),
+	"rejected reroll not a failure")
+run_contracts("contract_reroll=1\n")
+melk.contract = new_contract(done_task)
+run_hub_visit()
+check(has_echo("autopilot: contract tasks=1 fulfilled=1/1")
+	and has_echo("autopilot: quitting (failed: contract reroll 1 failed (no unfulfilled task))"),
+	"reroll without an unfulfilled task not a failure")
+
+-- A contracts tab that never shows a contract, and a blocked facility, fail the run.
+run_contracts("")
+melk.contract = nil
+run_hub_visit()
+check(has_echo("autopilot: contract failed (no contract after 10 s)")
+	and has_echo("autopilot: quitting (failed: contract failed (no contract after 10 s))"), "missing contract not a failure")
+run_contracts("")
+blocked.requisitorium = "loc_narrative_unknown_lock_reason"
+run_hub_visit()
+check(melk.pressed == 0 and opened[1].name == "credits_vendor_background_view"
+	and has_echo("autopilot: quitting (failed: contract failed (contracts_background_view blocked))"),
+	"blocked contracts facility not a failure")
+
+for plan, refusal in pairs({
+	["contracts=true"] = "contracts needs stop_at=hub or hub_mission",
+	["contract_reroll=1\nstop_at=hub"] = "contract_reroll needs contracts",
+}) do
+	load(plan .. "\ntimeout_s=1000")
+	views.main_menu_view = true
+	run(1)
+	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"), "contracts plan not refused: " .. refusal)
 end
 
 -- create_operative with stop_at=hub: after the main menu's state echo the creator opens like the
