@@ -21,8 +21,11 @@ Usage: tools/autopilot.sh [options]
                          is back in the hub (FullSolo continues from the main menu by itself), echo
                          the wallet and level there, then quit (default quit)
   --invulnerable         make the local player invulnerable once the mission has settled
-  --select-operative N   select the Nth operative of the main menu list (from 1) before continuing;
-                         with --stop-at main_menu, write the selection and quit once it resolved
+  --select-archetype A[:K]
+                         select the K-th operative (default 1) of archetype A (veteran, zealot,
+                         psyker, ogryn, adamant, broker, cryptic) in the order the backend lists
+                         the characters, before continuing; with --stop-at main_menu, write the
+                         selection and quit once it resolved
   --buy-offer X          at the main menu (in the hub with --stop-at hub or hub_mission), buy one
                          offer. credits: the first active credits-store offer the credits cover;
                          armoury: the first Brunt's armoury weapon the armoury view would let the
@@ -57,7 +60,7 @@ Usage: tools/autopilot.sh [options]
                          zealot, psyker, ogryn, adamant, broker, cryptic) through the game's creator,
                          named Autopilot, prologue skipped; the game then selects it and goes to the
                          hub. Needs --stop-at main_menu (quit once it left the main menu), hub or
-                         hub_mission; not with --select-operative, nor --buy-offer at the main menu
+                         hub_mission; not with --select-archetype, nor --buy-offer at the main menu
   --missions N           play N missions in one launch (default 1): after each return to the hub the
                          next SoloPlay mission starts from there. N above 1 needs --stop-at
                          hub_mission, --after-end hub and --mission-end complete or run_through
@@ -99,7 +102,7 @@ duration=600
 mission_end=quit
 after_end=quit
 invulnerable=false
-select_operative=""
+select_archetype=""
 buy_offer=""
 buy_kind=""
 equip_bought=false
@@ -125,7 +128,7 @@ die() {
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
+	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-archetype | \
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --contracts | --contract-reroll | \
 		--create-operative | --missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
@@ -134,7 +137,7 @@ while [[ $# -gt 0 ]]; do
 	--mission-end) mission_end="$2"; shift 2 ;;
 	--after-end) after_end="$2"; shift 2 ;;
 	--invulnerable) invulnerable=true; shift ;;
-	--select-operative) select_operative="$2"; shift 2 ;;
+	--select-archetype) select_archetype="$2"; shift 2 ;;
 	--buy-offer) buy_offer="$2"; shift 2 ;;
 	--buy-kind) buy_kind="$2"; shift 2 ;;
 	--equip-bought) equip_bought=true; shift ;;
@@ -170,7 +173,8 @@ fi
 	die "--after-end takes quit, main_menu or hub"
 [[ "$after_end" != hub || "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
 	die "--after-end hub follows a mission; it needs --stop-at mission or hub_mission"
-[[ -z "$select_operative" || "$select_operative" =~ ^[1-9][0-9]*$ ]] || die "--select-operative takes a number from 1"
+[[ -z "$select_archetype" || "$select_archetype" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)(:[1-9][0-9]*)?$ ]] ||
+	die "--select-archetype takes ARCHETYPE or ARCHETYPE:K (veteran, zealot, psyker, ogryn, adamant, broker or cryptic; K from 1)"
 [[ "$missions" =~ ^[1-9][0-9]*$ ]] || die "--missions takes a number from 1"
 [[ "$missions" == 1 || ("$stop_at" == hub_mission && "$after_end" == hub && "$mission_end" != quit) ]] ||
 	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"
@@ -209,7 +213,7 @@ if [[ -n "$create_operative" ]]; then
 	# After the creation the game selects the new operative and leaves the main menu by itself, so
 	# nothing else can act at the main menu and no SoloPlay mission can start there.
 	[[ "$stop_at" != mission ]] || die "--create-operative needs --stop-at main_menu, hub or hub_mission"
-	[[ -z "$select_operative" ]] || die "--create-operative selects the new operative; drop --select-operative"
+	[[ -z "$select_archetype" ]] || die "--create-operative selects the new operative; drop --select-archetype"
 	[[ -z "$buy_offer" || "$stop_at" != main_menu ]] ||
 		die "--create-operative leaves the main menu before --buy-offer could buy there; use --stop-at hub"
 fi
@@ -341,7 +345,7 @@ else
 	{
 		printf 'timeout_s=%s\nstop_at=%s\nduration_s=%s\nmission_end=%s\nafter_end=%s\ninvulnerable=%s\n' \
 			"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
-		[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
+		[[ -z "$select_archetype" ]] || printf 'select_archetype=%s\n' "$select_archetype"
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
 		[[ -z "$buy_kind" ]] || printf 'buy_kind=%s\n' "$buy_kind"
 		printf 'equip_bought=%s\n' "$equip_bought"
@@ -368,7 +372,7 @@ if [[ "$manual" == true ]]; then
 	echo "Launching Darktide (manual session, no plan; play, then quit the game)"
 else
 	echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
-		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable missions=$missions${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${buy_kind:+ buy_kind=$buy_kind} equip_bought=$equip_bought${extra_keys[*]:+ ${extra_keys[*]}})"
+		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable missions=$missions${select_archetype:+ select_archetype=$select_archetype}${buy_offer:+ buy_offer=$buy_offer}${buy_kind:+ buy_kind=$buy_kind} equip_bought=$equip_bought${extra_keys[*]:+ ${extra_keys[*]}})"
 fi
 steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS

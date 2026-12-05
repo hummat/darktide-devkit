@@ -18,6 +18,8 @@
 -- Attack.execute attack.lua:45 (called as in player_manager_testify.lua:172-181),
 -- MainMenuView._character_list_widgets/_selected_character_list_index/_on_character_widget_selected
 -- main_menu_view.lua:893-983,495, AccountService.set_selected_character_id account_service.lua:218,
+-- Characters.fetch characters.lua:153-160 (the characters in the backend's order, as
+-- profiles_service.lua:27-55 reads them),
 -- StoreService.combined_wallets/get_credits_store/get_credits_goods_store/purchase_item
 -- store_service.lua:366,229,233,288, MasterItems.get_item master_items.lua:489,
 -- WeaponUnlockSettings weapon_unlock_settings.lua:14-25,
@@ -131,6 +133,13 @@ local sage
 resets[#resets + 1] = function()
 	sage = { points = 0, nodes = {}, pressed = {}, saves = {}, refuse = false, invalid = false, save_error = nil,
 		no_sync = false }
+end
+-- select_archetype: the characters as the backend lists them, in an order unlike the main menu's
+-- (a, b, c), and a rejection of that fetch.
+local roster
+resets[#resets + 1] = function()
+	roster = { characters = { { id = "b", archetype = "veteran" }, { id = "c", archetype = "zealot" },
+		{ id = "a", archetype = "veteran" } } }
 end
 
 -- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
@@ -640,6 +649,10 @@ Managers = {
 		end_conditions_met = function() return end_conditions end,
 		end_conditions_met_outcome = function() return end_conditions and outcome or nil end,
 	}, extension = { system = function(_, name) return name == "pickup_system" and pickup_system or nil end } },
+	backend = { interfaces = { characters = { fetch = function()
+		if roster.error then return settled(false, roster.error) end
+		return settled(true, roster.characters)
+	end } } },
 	multiplayer_session = {
 		leave = function(_, reason) leaves[#leaves + 1] = reason end,
 		boot_singleplayer_session = function() mechanism_calls[#mechanism_calls + 1] = "boot" end,
@@ -846,11 +859,14 @@ check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=
 	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
-load("select_operative=2\n")
-check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
-	"select_operative not parsed")
-load("select_operative=0\n")
-check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
+load("select_archetype=veteran:2\n")
+check(has_echo("invulnerable=false, select_archetype=veteran:2, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
+	"select_archetype not parsed")
+for _, value in ipairs({ "veteran:0", "veteran:", "space_marine", "2" }) do
+	load("select_archetype=" .. value .. "\n")
+	check(has_echo("autopilot: invalid select_archetype '" .. value .. "', using nil"),
+		"invalid select_archetype not reported: " .. value)
+end
 load("create_operative=ogryn\n")
 check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, contracts=false, create_operative=ogryn, missions=1)"),
 	"create_operative not parsed")
@@ -886,7 +902,7 @@ run(1)
 check(quits == 1 and solo_play_starts == 0, "stop_at=main_menu did not quit cleanly")
 check(has_echo("autopilot: quitting (reached main menu)") and not mod.is_active(), "wrong quit reason")
 check(has_echo("autopilot: main menu operative 1 of 3") and #selections == 0 and #writes == 0,
-	"operative position not reported or selected without select_operative")
+	"operative position not reported or selected without select_archetype")
 check(has_echo("autopilot: wallet credits=1000 marks=50 plasteel=7 diamantine=?")
 	and has_echo("autopilot: operative level=1 gear=2") and #purchases == 0, "main menu state not reported")
 run(100)
@@ -1335,14 +1351,15 @@ run(45)
 check(quits == 1 and has_echo("autopilot: quitting (failed: SoloPlay cannot start a mission from this hub)")
 	and solo_play_starts == 0, "SoloPlay refusal not a failure")
 
--- select_operative with stop_at=main_menu: reports the old position, selects, writes the selection
+-- select_archetype with stop_at=main_menu: reports the old position, selects the K-th operative of
+-- the archetype in the backend's order (b, c, a: veteran 2 is a, shown first), writes the selection
 -- and quits only once the write resolved.
-load("stop_at=main_menu\nselect_operative=2\ntimeout_s=1000")
+load("stop_at=main_menu\nselect_archetype=veteran:2\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
-check(has_echo("autopilot: main menu operative 1 of 3") and has_echo("autopilot: selected operative 2"),
-	"operative not reported or selected")
-check(#selections == 1 and selections[1] == 2 and #writes == 1 and writes[1] == "b", "wrong operative selected or written")
+check(has_echo("autopilot: main menu operative 1 of 3")
+	and has_echo("autopilot: main menu operative archetype=veteran k=2"), "operative not reported or selected")
+check(#selections == 1 and selections[1] == 1 and #writes == 1 and writes[1] == "a", "wrong operative selected or written")
 run(30)
 check(quits == 0, "quit before the selection write resolved")
 selection_promise.on_done()
@@ -1350,16 +1367,19 @@ run(1)
 check(quits == 1 and has_echo("autopilot: selection write succeeded")
 	and has_echo("autopilot: quitting (reached main menu)"), "did not quit after the selection write")
 
-load("stop_at=main_menu\nselect_operative=3\ntimeout_s=1000")
+-- K defaults to 1: the backend's first veteran, b, shown second.
+load("stop_at=main_menu\nselect_archetype=veteran\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
+check(selections[1] == 2 and writes[1] == "b" and has_echo("autopilot: main menu operative archetype=veteran k=1"),
+	"first operative of the archetype not selected")
 selection_promise.on_error()
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: selection write rejected)"), "rejected write not a failure")
 
--- select_operative before a SoloPlay start: the continue waits MENU_RETRY_S after the selection and
+-- select_archetype before a SoloPlay start: the continue waits MENU_RETRY_S after the selection and
 -- leaves the write to the game's continue.
-load("select_operative=3\ntimeout_s=1000")
+load("select_archetype=zealot\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
 check(selections[1] == 3 and #writes == 0 and solo_play_starts == 0, "selection wrong or SoloPlay started with it")
@@ -1368,10 +1388,20 @@ check(solo_play_starts == 0, "SoloPlay started before MENU_RETRY_S after the sel
 run(1)
 check(solo_play_starts == 1 and menu_view._selected_character_list_index == 3, "SoloPlay not started after the selection")
 
-load("select_operative=4\ntimeout_s=1000")
-views.main_menu_view = true
-run(6)
-check(quits == 1 and has_echo("autopilot: quitting (failed: no operative 4 (list has 3))"), "missing operative not a failure")
+-- No such operative, or no character list, fails the run before anything is selected.
+for value, reason in pairs({
+	["veteran:3"] = "no veteran operative 3 (backend lists 2)",
+	psyker = "no psyker operative 1 (backend lists 0)",
+	zealot = "characters fetch failed (503)",
+}) do
+	load("select_archetype=" .. value .. "\ntimeout_s=1000")
+	roster.error = value == "zealot" and { code = 503 } or nil
+	views.main_menu_view = true
+	run(7) -- the failure quits in the update after the selection started
+	check(quits == 1 and #selections == 0 and solo_play_starts == 0
+		and has_echo("autopilot: quitting (failed: select archetype failed (" .. reason .. "))"),
+		"missing operative not a failure: " .. value)
+end
 
 -- A rejected wallet read is reported and does not hold the run.
 load("stop_at=main_menu")

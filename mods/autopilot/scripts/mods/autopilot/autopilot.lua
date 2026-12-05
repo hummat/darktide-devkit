@@ -50,12 +50,16 @@ local HUB_RETURN_MENU_S = 60
 local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
-	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
+	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_archetype", "buy_offer",
 	"buy_kind", "equip_bought", "craft", "buy_blessing", "talents", "contracts", "contract_reroll", "create_operative",
 	"missions",
 }
--- Keys that take a whole number from 1; select_operative and contract_reroll have no default and stay unset.
-local PLAN_COUNTS = { select_operative = true, contract_reroll = true, missions = true }
+-- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
+local PLAN_COUNTS = { contract_reroll = true, missions = true }
+-- Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22 names each archetype after its
+-- settings file); a backend character's archetype is one of them (profiles_service.lua:47-51).
+local ARCHETYPE_NAMES = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
+	cryptic = true }
 local PLAN_DEFAULTS = {
 	missions = 1,
 	timeout_s = 1200,
@@ -77,10 +81,8 @@ local PLAN_CHOICES = {
 	-- No default: unset takes any offer. An offer's description.type names what it sells
 	-- (offer.lua:39; store_view.lua:1059 tells weapon item offers by it).
 	buy_kind = { weapon = true, gadget = true },
-	-- No default: unset creates nothing. Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22
-	-- names each archetype after its settings file).
-	create_operative = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
-		cryptic = true },
+	-- No default: unset creates nothing.
+	create_operative = ARCHETYPE_NAMES,
 }
 -- Wallet currencies in the echo (wallet_settings.lua:5-70; credits and marks in purchase_item).
 local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
@@ -128,6 +130,8 @@ local _state_title_exited
 -- Main menu operative: reported once per settled main menu; the selection runs once per run.
 local _operative_reported
 local _operative_selected
+-- select_archetype: { state = "pending"|"selected"|"failed", reason }
+local _selection
 local _selection_write -- stop_at=main_menu: nil, "pending", "ok", "failed"
 -- Wallet and gear read at each settled main menu: { started_t, wallets, wallet_error, gear, logged }
 local _state_report
@@ -194,9 +198,22 @@ local function _log(message)
 	mod:echo("autopilot: " .. message)
 end
 
+-- select_archetype: ARCHETYPE or ARCHETYPE:K with K from 1; the archetype and K, or nil.
+local function _archetype_choice(text)
+	local archetype, k = text:match("^(%a+)$"), "1"
+	if not archetype then
+		archetype, k = text:match("^(%a+):([1-9]%d*)$")
+	end
+	if archetype and ARCHETYPE_NAMES[archetype] then
+		return archetype, tonumber(k)
+	end
+end
+
 -- Returns the parsed value, or nil when the text is not valid for the key.
 local function _parse_value(key, text)
-	if key == "craft" then
+	if key == "select_archetype" then
+		return _archetype_choice(text) and text or nil
+	elseif key == "craft" then
 		local ops = {}
 		for op in (text .. ","):gmatch("([^,]*),") do
 			if not CRAFT_OP_NAMES[op] then
@@ -340,40 +357,73 @@ local function _report_operative()
 	end
 end
 
--- Selects like a click on the operative list: _on_character_widget_selected (main_menu_view.lua:495-517)
--- triggers event_request_select_new_profile, which StateMainMenu turns into _set_selected_profile
--- (state_main_menu.lua:111-113, :219-245). The continue then writes the selection through
--- AccountService.set_selected_character_id (state_main_menu.lua:176-197). stop_at=main_menu never
--- continues, so it makes that same call itself (account_service.lua:218-226).
-local function _select_operative()
-	_operative_selected = true
-	local index = _plan.select_operative
-	local view = Managers.ui:view_instance("main_menu_view")
-	local widgets = view and view._character_list_widgets or {}
-	local widget = widgets[index]
-	local profile = widget and widget.content.profile
-	if not profile then
-		_quit(string.format("failed: no operative %d (list has %d)", index, #widgets))
-		return
-	end
-
-	view:_on_character_widget_selected(index, true)
-	_log("selected operative " .. index)
-	if _plan.stop_at == "main_menu" then
-		_selection_write = "pending"
-		Managers.data_service.account:set_selected_character_id(profile.character_id):next(function()
-			_selection_write = "ok"
-		end):catch(function()
-			_selection_write = "failed"
-		end)
-	end
-end
-
 local function _short_reason(error)
 	if type(error) == "table" then
 		return tostring(error.code or error.status or error.message or "error")
 	end
 	return tostring(error)
+end
+
+-- select_archetype: the K-th operative of the archetype in the order the backend lists the
+-- characters. The main menu shows them in an order kept in the local account save, which appends
+-- operatives it has not seen in pairs order (main_menu_view.lua:115-165, sorted in place :427-447),
+-- so the shown position differs between machines and saves. The backend's list is the characters
+-- endpoint's (Characters.fetch characters.lua:153-160), the list the profiles service turns into
+-- profiles in that order (profiles_service.lua:27-55). The operative is then selected like a click on
+-- its entry: _on_character_widget_selected (main_menu_view.lua:495-517) triggers
+-- event_request_select_new_profile, which StateMainMenu turns into _set_selected_profile
+-- (state_main_menu.lua:111-113, :219-245). The continue then writes the selection through
+-- AccountService.set_selected_character_id (state_main_menu.lua:176-197). stop_at=main_menu never
+-- continues, so it makes that same call itself (account_service.lua:218-226).
+local function _select_operative()
+	_operative_selected = true
+	local selection = { state = "pending" }
+	_selection = selection
+	local archetype, k = _archetype_choice(_plan.select_archetype)
+	local function fail(reason)
+		selection.state, selection.reason = "failed", reason
+	end
+	Managers.backend.interfaces.characters:fetch():next(function(characters)
+		local character_id, count = nil, 0
+		for _, character in ipairs(characters or {}) do
+			if character.archetype == archetype then
+				count = count + 1
+				if count == k then
+					character_id = character.id
+					break
+				end
+			end
+		end
+		if not character_id then
+			return fail(string.format("no %s operative %d (backend lists %d)", archetype, k, count))
+		end
+		local view = Managers.ui:view_instance("main_menu_view")
+		local index
+		for i, widget in ipairs(view and view._character_list_widgets or {}) do
+			local profile = widget.content.profile
+			if profile and profile.character_id == character_id then
+				index = i
+				break
+			end
+		end
+		if not index then
+			return fail(string.format("main menu does not list %s operative %d", archetype, k))
+		end
+
+		view:_on_character_widget_selected(index, true)
+		selection.state = "selected"
+		_log(string.format("main menu operative archetype=%s k=%d", archetype, k))
+		if _plan.stop_at == "main_menu" then
+			_selection_write = "pending"
+			Managers.data_service.account:set_selected_character_id(character_id):next(function()
+				_selection_write = "ok"
+			end):catch(function()
+				_selection_write = "failed"
+			end)
+		end
+	end):catch(function(error)
+		fail("characters fetch failed (" .. _short_reason(error) .. ")")
+	end)
 end
 
 -- Wallets decorated by StoreService._decorate_wallets: by_type finds the wallet whose
@@ -1257,10 +1307,15 @@ local function _drive_menus()
 			_start_create(true)
 			return
 		end
-		if _plan.select_operative and not _operative_selected then
+		if _plan.select_archetype and not _operative_selected then
 			-- The continue waits MENU_RETRY_S, so the new operative's narrative loads first.
 			_last_menu_action_t = _clock
 			_select_operative()
+			return
+		elseif _selection and _selection.state == "pending" then
+			return
+		elseif _selection and _selection.state == "failed" then
+			_quit("failed: select archetype failed (" .. _selection.reason .. ")")
 			return
 		end
 		-- stop_at=hub|hub_mission buys in the hub instead (_run_hub).

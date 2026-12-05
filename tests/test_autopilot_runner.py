@@ -29,9 +29,9 @@ class RunnerOptionTest(unittest.TestCase):
     def test_default_stop_at_mission(self):
         self.assertIn("needs --stop-at main_menu, hub or hub_mission", self.refused("--create-operative", "zealot"))
 
-    def test_with_select_operative(self):
-        stderr = self.refused("--create-operative", "zealot", "--stop-at", "hub", "--select-operative", "2")
-        self.assertIn("drop --select-operative", stderr)
+    def test_with_select_archetype(self):
+        stderr = self.refused("--create-operative", "zealot", "--stop-at", "hub", "--select-archetype", "veteran:2")
+        self.assertIn("drop --select-archetype", stderr)
 
     def test_with_buy_offer_at_main_menu(self):
         stderr = self.refused("--create-operative", "zealot", "--stop-at", "main_menu", "--buy-offer", "credits")
@@ -59,6 +59,11 @@ class RunnerOptionTest(unittest.TestCase):
 
     def test_missions_not_a_count(self):
         self.assertIn("--missions takes a number from 1", self.refused("--missions", "0"))
+
+    def test_select_archetype_not_a_choice(self):
+        for value in ("2", "space_marine", "veteran:0", "veteran:"):
+            with self.subTest(value=value):
+                self.assertIn("--select-archetype takes ARCHETYPE or ARCHETYPE:K", self.refused("--select-archetype", value))
 
     def test_unknown_craft_op(self):
         stderr = self.refused("--stop-at", "hub", "--buy-offer", "credits", "--craft", "upgrade_rarity,reroll_perk")
