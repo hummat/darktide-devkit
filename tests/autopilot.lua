@@ -759,7 +759,8 @@ check(has_echo("autopilot: mission materials plasteel=2 diamantine=1"), "mission
 -- stop_at=hub: the main menu continues like its Play button (the game then finds the session
 -- itself); in the hub the run waits for the journey data,
 -- reports the facilities, buys, opens the credits vendor for HUB_VIEW_SHOWN_S, then every other
--- unlocked facility for HUB_FACILITY_SHOWN_S, and quits.
+-- unlocked facility for HUB_FACILITY_SHOWN_S, then the inventory as its hotkey does for
+-- HUB_INVENTORY_SHOWN_S, and quits.
 load("stop_at=hub\nbuy_offer=credits\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
@@ -816,6 +817,15 @@ for _, view_name in ipairs({ "contracts_background_view", "cosmetics_vendor_back
 end
 check(#opened == 3 and quits == 0, "a blocked facility was opened, or quit early")
 run(1)
+check(#opened == 4 and opened[4].name == "inventory_background_view" and opened[4].context == nil,
+	"inventory not opened like its hotkey")
+run(1)
+check(has_echo("autopilot: hub view inventory_background_view opened"), "inventory open not reported")
+run(4)
+check(closed[#closed] ~= "inventory_background_view" and quits == 0, "inventory closed early")
+run(1)
+check(closed[#closed] == "inventory_background_view" and quits == 0, "inventory not closed")
+run(1)
 check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "hub checks did not quit")
 
 -- Missing journey data and a vendor that never opens are reported; the checks still finish and
@@ -835,6 +845,11 @@ check(#opened == 1 and #purchases == 0 and quits == 0, "vendor not opened, or bo
 run(10)
 check(has_echo("autopilot: hub view credits_vendor_background_view failed (not active after 10 s)"),
 	"vendor open failure not reported")
+run(1)
+check(#opened == 2 and opened[2].name == "inventory_background_view" and quits == 0, "inventory not opened")
+run(10)
+check(has_echo("autopilot: hub view inventory_background_view failed (not active after 10 s)"),
+	"inventory open failure not reported")
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: hub journey data missing)"),
 	"hub run did not fail with the first failure")
@@ -861,7 +876,9 @@ check(has_echo("autopilot: hub view contracts_background_view failed (not active
 run(11)
 check(#opened == 3 and has_echo("autopilot: hub view cosmetics_vendor_background_view failed (not active after 10 s)")
 	and quits == 0, "last facility view not tried")
-run(1)
+run(12)
+check(#opened == 4 and has_echo("autopilot: hub view inventory_background_view failed (not active after 10 s)"),
+	"inventory not tried after the facilities")
 check(quits == 1 and has_echo("autopilot: quitting (failed: hub view credits_vendor_background_view (not active "
 	.. "after 10 s))") and count(leaves, "exit_to_main_menu") == 0, "vendor failure did not fail the run")
 
@@ -877,7 +894,7 @@ views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
 run(5)
 check(has_echo("autopilot: purchase failed (no affordable active offer of 1)") and #opened == 1 and quits == 0,
 	"failed hub purchase not reported, or the vendor skipped")
-run(7)
+run(14)
 check(quits == 1 and has_echo("autopilot: quitting (failed: purchase failed (no affordable active offer of 1))"),
 	"failed hub purchase not a failure")
 
@@ -905,6 +922,9 @@ views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
 run(10)
 check(has_echo("autopilot: hub view credits_vendor_background_view opened") and solo_play_starts == 0 and quits == 0,
 	"mission started before the hub checks finished")
+run(7)
+check(has_echo("autopilot: hub view inventory_background_view opened") and solo_play_starts == 0,
+	"mission started before the inventory closed")
 run(1)
 check(solo_play_starts == 1 and has_echo("autopilot: starting the SoloPlay mission from the hub") and quits == 0
 	and not has_echo("quitting (hub checks done)"), "SoloPlay mission not started from the hub")
@@ -927,7 +947,7 @@ load("stop_at=hub_mission\ntimeout_s=2000")
 views.main_menu_view = true
 run(6)
 views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
-run(45)
+run(55)
 check(quits == 1 and has_echo("autopilot: quitting (failed: hub journey data missing)") and solo_play_starts == 0,
 	"failed hub check did not stop hub_mission before the mission")
 load("stop_at=hub_mission\ntimeout_s=2000")
@@ -935,7 +955,7 @@ journey_ready, solo_play_can_start = true, false
 views.main_menu_view = true
 run(6)
 views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
-run(30)
+run(45)
 check(quits == 1 and has_echo("autopilot: quitting (failed: SoloPlay cannot start a mission from this hub)")
 	and solo_play_starts == 0, "SoloPlay refusal not a failure")
 

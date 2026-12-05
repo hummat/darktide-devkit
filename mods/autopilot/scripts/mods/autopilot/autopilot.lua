@@ -34,6 +34,13 @@ local HUB_JOURNEY_WAIT_S = 30 -- for the journey data once the player stands in 
 local HUB_VIEW_WAIT_S = 10 -- for a facility view to become active
 local HUB_VIEW_SHOWN_S = 5 -- the credits vendor view stays open this long
 local HUB_FACILITY_SHOWN_S = 3 -- every other unlocked facility view stays open this long
+-- The inventory, opened after the facilities as its hotkey (hotkey_inventory,
+-- game_mode_settings_hub.lua:56; UIManager._update_view_hotkeys ui_manager.lua:579-583) and the
+-- system menu (system_view_content_list.lua:256-259) open it: open_view without a context, so it
+-- shows the local player. Its init fetches the gear and masteries
+-- (inventory_background_view.lua:74-99,3297-3345); it stays open this long for that.
+local HUB_INVENTORY_VIEW = "inventory_background_view"
+local HUB_INVENTORY_SHOWN_S = 5
 -- after_end=hub: the main menu may stay open this long on the way back before the run fails; the
 -- game itself (FullSolo's Play press) has to go on to the hub from there.
 local HUB_RETURN_MENU_S = 60
@@ -1082,10 +1089,10 @@ local function _start_mission_from_hub()
 	solo_play.start_game("normal")
 end
 
--- A facility view that did not open is reported; only the credits vendor fails the run.
+-- A view that did not open is reported; only the credits vendor and the inventory fail the run.
 local function _hub_view_failed(view_name, reason)
 	_log(string.format("hub view %s failed (%s)", view_name, reason))
-	if view_name == HUB_VENDOR_VIEW then
+	if view_name == HUB_VENDOR_VIEW or view_name == HUB_INVENTORY_VIEW then
 		_hub_failure = _hub_failure or string.format("hub view %s (%s)", view_name, reason)
 	end
 	_hub_step = "next_view"
@@ -1127,6 +1134,7 @@ local function _run_hub()
 			_log("hub journey data missing")
 			_hub_failure = _hub_failure or "hub journey data missing"
 		end
+		_hub_views[#_hub_views + 1] = HUB_INVENTORY_VIEW
 		_hub_step = "wallet"
 		_start_state_report()
 		return
@@ -1149,12 +1157,13 @@ local function _run_hub()
 		-- Opens each view as ViewInteraction._start does without its first-visit video
 		-- (view_interaction.lua:133-153; UIManager.open_view ui_manager.lua:591-621 returns false
 		-- when the view is unavailable or fails its validation): the credits vendor, then every
-		-- other facility reported unlocked.
+		-- other facility reported unlocked, then the inventory as its hotkey does (no context).
 		_hub_view_index = _hub_view_index + 1
 		local view_name = _hub_views[_hub_view_index]
 		if view_name then
 			_hub_step, _hub_step_t = "open", _clock
-			if not Managers.ui:open_view(view_name, nil, nil, nil, nil, { hub_interaction = true }) then
+			local context = view_name ~= HUB_INVENTORY_VIEW and { hub_interaction = true } or nil
+			if not Managers.ui:open_view(view_name, nil, nil, nil, nil, context) then
 				_hub_view_failed(view_name, "open_view refused")
 			end
 			return
@@ -1171,7 +1180,9 @@ local function _run_hub()
 		return
 	elseif _hub_step == "shown" then
 		local view_name = _hub_views[_hub_view_index]
-		if _clock - _hub_step_t >= (view_name == HUB_VENDOR_VIEW and HUB_VIEW_SHOWN_S or HUB_FACILITY_SHOWN_S) then
+		local shown_s = view_name == HUB_VENDOR_VIEW and HUB_VIEW_SHOWN_S
+			or view_name == HUB_INVENTORY_VIEW and HUB_INVENTORY_SHOWN_S or HUB_FACILITY_SHOWN_S
+		if _clock - _hub_step_t >= shown_s then
 			Managers.ui:close_view(view_name) -- ui_manager.lua:643-645
 			_hub_step = "next_view"
 		end
