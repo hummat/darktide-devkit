@@ -62,6 +62,15 @@ Every mission start logs the local player's companion once, from the player unit
 spawner: `mission companion should_have=<true|false> spawned=<n>`, as soon as a companion has
 spawned or after 10 s without one (no line when the player unit has no companion spawner).
 
+Steps that change the account run only under [FullSolo](https://github.com/hummat/FullSolo)'s
+offline adapter: `--buy-offer`, `--buy-blessing`, `--talents`, `--claim-penances`, `--contracts`,
+`--create-operative` and the options that need them. The adapter sets the global `FULLSOLO_OFFLINE`
+once no backend request can reach the live account. Without it the mod quits at its first update
+with `failed: <key> needs FullSoloOffline (it changes the account)`, so an unattended run never
+buys, crafts, claims or creates anything on an online account. The hub checks still open the
+facilities and the inventory as a player would, and the inventory claims pending mastery rewards
+the way it does for a player.
+
 ```sh
 tools/autopilot.sh --stop-at main_menu --timeout 300
 tools/autopilot.sh --duration 120 --mission-end complete --after-end main_menu

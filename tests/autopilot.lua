@@ -842,6 +842,10 @@ Managers = {
 	},
 }
 
+-- FullSoloOffline's descriptor sets this once no backend request can reach the live account; the
+-- purchase, crafting, contract, talent, penance and creation tests run under it.
+rawset(_G, "FULLSOLO_OFFLINE", true)
+
 local function load(plan_text)
 	files = { [PLAN_PATH] = plan_text }
 	echoes, quits, events, event_args, leaves, views = {}, 0, {}, {}, {}, {}
@@ -1533,6 +1537,25 @@ for plan, refusal in pairs({
 	run(1)
 	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"), "buy_kind plan not refused: " .. refusal)
 end
+
+-- Plan keys that change the account run only under FullSoloOffline. Without its marker the plan
+-- quits at the first update, before any purchase, contract fetch or new operative.
+rawset(_G, "FULLSOLO_OFFLINE", nil)
+for _, plan in ipairs({ "buy_offer=credits", "buy_blessing=true", "talents=true", "claim_penances=true",
+	"contracts=true", "create_operative=veteran" }) do
+	load(plan .. "\nstop_at=hub\ntimeout_s=1000")
+	views.main_menu_view = true
+	run(1)
+	local key = plan:match("^[^=]+")
+	check(quits == 1 and #purchases == 0 and has_echo("autopilot: quitting (failed: " .. key
+		.. " needs FullSoloOffline (it changes the account))"), "account step not refused without FullSoloOffline: " .. key)
+end
+-- A SoloPlay run changes nothing on the account and runs without it.
+load("timeout_s=1000")
+views.main_menu_view = true
+run(6)
+check(quits == 0 and solo_play_starts == 1, "SoloPlay run refused without FullSoloOffline")
+rawset(_G, "FULLSOLO_OFFLINE", true)
 
 -- buy_offer before a SoloPlay start: the continue waits for the purchase.
 load("buy_offer=credits\ntimeout_s=1000")

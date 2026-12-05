@@ -54,6 +54,13 @@ local PLAN_KEYS = {
 	"buy_kind", "equip_bought", "craft", "buy_blessing", "talents", "claim_penances", "contracts", "contract_reroll",
 	"create_operative", "missions",
 }
+-- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
+-- fetches (contracts.lua:6-9 creates a missing contract) and new operatives; craft, equip_bought,
+-- buy_kind and contract_reroll need one of them. They run only while FullSoloOffline serves the
+-- backend: its descriptor sets FULLSOLO_OFFLINE once no request can reach the live account, so an
+-- unattended run changes none of these on an online account. The check runs at every update; a load
+-- order in which it runs before FullSoloOffline's descriptor can only make it refuse.
+local ACCOUNT_KEYS = { "buy_offer", "buy_blessing", "talents", "claim_penances", "contracts", "create_operative" }
 -- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
 local PLAN_COUNTS = { contract_reroll = true, missions = true }
 -- Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22 names each archetype after its
@@ -166,6 +173,7 @@ local _companion_reported -- the mission's companion line was echoed, or the pla
 local _mission_outcome -- the game mode's outcome once its end conditions were met
 local _missions_ended = 0 -- missions that ended this run (missions=N plays N from the hub)
 local _plan_refusal -- a plan the mod cannot run; the first update quits with it
+local _account_key -- the first plan key in ACCOUNT_KEYS the plan sets
 -- after_end=main_menu: the main menu was open during the return (it may close again by itself).
 local _main_menu_arrived
 -- after_end=hub: the main menu was seen on the way back, so the autopilot leaves no more.
@@ -2473,6 +2481,8 @@ function mod.update(dt)
 		_quit("timeout")
 	elseif _plan_refusal then
 		_quit("failed: " .. _plan_refusal)
+	elseif _account_key and not rawget(_G, "FULLSOLO_OFFLINE") then
+		_quit("failed: " .. _account_key .. " needs FullSoloOffline (it changes the account)")
 	elseif _mission_ended and _plan.after_end == "hub" then
 		_return_to_hub()
 	elseif _mission_ended or _hub_phase == "leaving" then
@@ -2569,6 +2579,9 @@ if _plan then
 	local sacrifice_at
 	for i, op in ipairs(craft) do
 		sacrifice_at = sacrifice_at or op == "sacrifice" and i or nil
+	end
+	for _, key in ipairs(ACCOUNT_KEYS) do
+		_account_key = _account_key or _plan[key] and key or nil
 	end
 	-- Only hub_mission starts missions from the hub, only after_end=hub comes back there, and
 	-- mission_end=quit quits the game inside the first mission.
