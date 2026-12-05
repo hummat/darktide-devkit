@@ -58,6 +58,9 @@ Darktide through Steam (`steam -applaunch 1361210`), waits for it to quit and pr
 soon as it reads it, so the next manual launch plays normally. The runner refuses to start while
 Darktide runs, links `mods/autopilot` into the game on first use, and needs `autopilot` in the load
 order (installed, or through `--mods`). Mission and difficulty come from the SoloPlay settings.
+Every mission start logs the local player's companion once, from the player unit's companion
+spawner: `mission companion should_have=<true|false> spawned=<n>`, as soon as a companion has
+spawned or after 10 s without one (no line when the player unit has no companion spawner).
 
 ```sh
 tools/autopilot.sh --stop-at main_menu --timeout 300

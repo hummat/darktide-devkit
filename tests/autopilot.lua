@@ -51,7 +51,8 @@
 -- rank_settings.lua:84-85, the crafting_mechanicus_settings recipes' can_craft/get_costs
 -- crafting_mechanicus_settings.lua:100,111,233,278,332,348,433,450, item instance fields
 -- name/rarity/itemLevel/perks/traits/item_type/parent_pattern/gear_id (master_items.lua:164-215)
--- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455).
+-- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455), and the local player's
+-- CompanionSpawnerExtension.companion_units/should_have_companion companion_spawner_extension.lua:295,319.
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
@@ -291,6 +292,8 @@ ScriptUnit = {
 	has_extension = function(unit, system)
 		if system == "unit_data_system" then
 			return { breed = function() return {} end }
+		elseif system == "companion_spawner_system" then
+			return unit.companion_spawner -- the test's spawner on the unit, or none
 		end
 		return {
 			set_invulnerable = function() end,
@@ -1452,6 +1455,36 @@ load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity\ntimeout_s=1000")
 run_hub_purchase()
 check(has_echo("autopilot: quitting (failed: craft upgrade_rarity failed (bought item not in the crafting inventory))"),
 	"bought item missing from the crafting inventory not a failure")
+
+-- The mission start reports the local player's companion once one has spawned, or after 10 s
+-- without one; a player unit without a companion spawner gets no line.
+local function new_companion_spawner(should)
+	return { units = {}, should_have_companion = function() return should end,
+		companion_units = function(self) return self.units end }
+end
+local function start_mission(plan, companion_spawner)
+	load(plan)
+	views.main_menu_view = true
+	run(6)
+	views.main_menu_view, game_mode_name = false, "coop_complete_objective"
+	player_unit = { companion_spawner = companion_spawner }
+	run(1)
+end
+start_mission("duration_s=60\nmission_end=complete\ntimeout_s=2000")
+run(15)
+check(has_echo("autopilot: mission started") and not has_echo("mission companion"), "companion reported without a spawner")
+start_mission("duration_s=60\nmission_end=complete\ntimeout_s=2000", new_companion_spawner(true))
+run(3)
+check(not has_echo("mission companion"), "companion reported before it spawned")
+player_unit.companion_spawner.units = { {} }
+run(5)
+local companion_line = echo_index("autopilot: mission companion should_have=true spawned=1")
+check(companion_line and count(echoes, echoes[companion_line]) == 1, "spawned companion not reported once")
+start_mission("duration_s=60\nmission_end=complete\ntimeout_s=2000", new_companion_spawner(false))
+run(9)
+check(not has_echo("mission companion"), "missing companion reported before 10 s")
+run(2)
+check(count(echoes, "autopilot: mission companion should_have=false spawned=0") == 1, "missing companion not reported after 10 s")
 
 -- Plans the crafting cannot run are refused before anything runs.
 for plan, refusal in pairs({

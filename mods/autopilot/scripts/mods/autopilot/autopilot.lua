@@ -14,6 +14,7 @@ local OBJECTIVE_STALL_S = 30 -- a main objective still active this long into the
 local RUN_THROUGH_END_GRACE_S = 180 -- after the path end, before the forced completion
 local BOT_BLOCKED_DISTANCE_SQ = 2 -- Testify compares the squared distance (player_manager_testify.lua:113-118)
 local BOT_BLOCKED_S = 15 -- Testify's run_through_mission value (combat_test_cases.lua:187)
+local COMPANION_WAIT_S = 10 -- for the local player's companion to spawn after the mission start
 local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
 local GAMEPLAY_STATE_RUN_PATH = "scripts/game_states/game/gameplay_sub_states/gameplay_state_run"
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
@@ -123,6 +124,7 @@ local _bots_stuck = {}
 local _protected_units = {} -- player and bot units made invulnerable and unkillable
 local _disables = {} -- per disabled player or bot unit: { state, forced, bots_sent }
 local _mission_lost -- a lost run_through with after_end=main_menu|hub fails at the main menu or hub
+local _companion_reported -- the mission's companion line was echoed, or the player has no companion spawner
 local _mission_outcome -- the game mode's outcome once its end conditions were met
 local _missions_ended = 0 -- missions that ended this run (missions=N plays N from the hub)
 local _plan_refusal -- a plan the mod cannot run; the first update quits with it
@@ -864,6 +866,25 @@ local function _report_mission_loadout()
 		item and item.gear_id == _equip.gear_id and "" or " mismatch"))
 end
 
+-- The local player's companion once per mission: CompanionSpawnerExtension.should_have_companion
+-- and companion_units (companion_spawner_extension.lua:295-333). The companion can spawn a few
+-- frames after the player, so the line waits until one has spawned or COMPANION_WAIT_S passed. A
+-- player unit without the extension gets no line.
+local function _report_mission_companion()
+	local unit = _local_player_unit()
+	local spawner = unit and ScriptUnit.has_extension(unit, "companion_spawner_system")
+	if not spawner then
+		_companion_reported = true
+		return
+	end
+	local spawned = #spawner:companion_units()
+	if spawned > 0 or _clock - _mission_start_t >= COMPANION_WAIT_S then
+		_companion_reported = true
+		_log(string.format("mission companion should_have=%s spawned=%d", tostring(spawner:should_have_companion()),
+			spawned))
+	end
+end
+
 local function _create_failed(reason)
 	_log("operative creation failed (" .. reason .. ")")
 	_quit("failed: operative creation failed (" .. reason .. ")")
@@ -1455,6 +1476,7 @@ end
 -- next one from the hub as stop_at=hub_mission does; the hub checks ran on the first visit only.
 local function _start_next_mission()
 	_mission_start_t, _mission_ended, _completion_requested, _invulnerable_applied = nil, nil, nil, nil
+	_companion_reported = nil
 	_mission_outcome, _materials_collected, _flow_end_logged = nil, nil, nil
 	_objectives, _bots_stuck, _protected_units, _disables = {}, {}, {}, {}
 	_run_through_t, _path_distance, _path_total, _path_end_t = nil, nil, nil, nil
@@ -1700,7 +1722,10 @@ function mod.update(dt)
 	elseif _create_step and _create_step ~= "done" then
 		_run_create()
 	elseif _mission_start_t then
-		return -- the mission runs in the GameplayStateRun.update hook
+		if not _companion_reported then
+			_report_mission_companion()
+		end
+		-- the mission runs in the GameplayStateRun.update hook
 	elseif _in_mission() then
 		_mission_start_t = _clock
 		_log("mission started")
