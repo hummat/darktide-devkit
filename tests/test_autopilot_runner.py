@@ -50,6 +50,13 @@ class RunnerOptionTest(unittest.TestCase):
     def test_unknown_buy_offer(self):
         self.assertIn("--buy-offer takes credits or armoury", self.refused("--buy-offer", "marks"))
 
+    def test_missions_without_hub_return(self):
+        stderr = self.refused("--stop-at", "hub_mission", "--mission-end", "complete", "--missions", "2")
+        self.assertIn("--missions above 1 needs --stop-at hub_mission, --after-end hub", stderr)
+
+    def test_missions_not_a_count(self):
+        self.assertIn("--missions takes a number from 1", self.refused("--missions", "0"))
+
 
 if __name__ == "__main__":
     unittest.main()

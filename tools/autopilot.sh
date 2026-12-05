@@ -33,6 +33,9 @@ Usage: tools/autopilot.sh [options]
                          named Autopilot, prologue skipped; the game then selects it and goes to the
                          hub. Needs --stop-at main_menu (quit once it left the main menu), hub or
                          hub_mission; not with --select-operative, nor --buy-offer at the main menu
+  --missions N           play N missions in one launch (default 1): after each return to the hub the
+                         next SoloPlay mission starts from there. N above 1 needs --stop-at
+                         hub_mission, --after-end hub and --mission-end complete or run_through
   --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
   --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
                          (default: the installed order)
@@ -66,6 +69,7 @@ invulnerable=false
 select_operative=""
 buy_offer=""
 create_operative=""
+missions=1
 extra_keys=()
 mods=""
 pre_launch=""
@@ -81,7 +85,7 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --create-operative | --set) plan_options+=("$1") ;;&
+		--buy-offer | --create-operative | --missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -91,6 +95,7 @@ while [[ $# -gt 0 ]]; do
 	--select-operative) select_operative="$2"; shift 2 ;;
 	--buy-offer) buy_offer="$2"; shift 2 ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
+	--missions) missions="$2"; shift 2 ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
@@ -116,6 +121,9 @@ fi
 [[ "$after_end" != hub || "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
 	die "--after-end hub follows a mission; it needs --stop-at mission or hub_mission"
 [[ -z "$select_operative" || "$select_operative" =~ ^[1-9][0-9]*$ ]] || die "--select-operative takes a number from 1"
+[[ "$missions" =~ ^[1-9][0-9]*$ ]] || die "--missions takes a number from 1"
+[[ "$missions" == 1 || ("$stop_at" == hub_mission && "$after_end" == hub && "$mission_end" != quit) ]] ||
+	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"
 [[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury ]] ||
 	die "--buy-offer takes credits or armoury"
 if [[ -n "$create_operative" ]]; then
@@ -217,6 +225,7 @@ else
 		[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
+		printf 'missions=%s\n' "$missions"
 		for entry in "${extra_keys[@]}"; do
 			printf '%s\n' "$entry"
 		done
@@ -233,7 +242,7 @@ if [[ "$manual" == true ]]; then
 	echo "Launching Darktide (manual session, no plan; play, then quit the game)"
 else
 	echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
-		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${extra_keys[*]:+ ${extra_keys[*]}})"
+		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable missions=$missions${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${extra_keys[*]:+ ${extra_keys[*]}})"
 fi
 steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS

@@ -504,20 +504,26 @@ check(files[PLAN_PATH] == nil, "plan file not deleted")
 check(has_echo("autopilot: invalid timeout_s 'abc', using 1200"), "invalid number not reported")
 check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid choice not reported")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
-	.. "mission_end=complete, after_end=quit, invulnerable=false)"), "plan loaded line wrong")
+	.. "mission_end=complete, after_end=quit, invulnerable=false, missions=1)"), "plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
 load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
-	.. "mission_end=run_through, after_end=quit, invulnerable=false)"), "hub or run_through not parsed")
+	.. "mission_end=run_through, after_end=quit, invulnerable=false, missions=1)"), "hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_operative=2\n")
-check(has_echo("invulnerable=false, select_operative=2)"), "select_operative not parsed")
+check(has_echo("invulnerable=false, select_operative=2, missions=1)"), "select_operative not parsed")
 load("select_operative=0\n")
 check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
 load("create_operative=ogryn\n")
-check(has_echo("invulnerable=false, create_operative=ogryn)"), "create_operative not parsed")
+check(has_echo("invulnerable=false, create_operative=ogryn, missions=1)"), "create_operative not parsed")
+load("missions=0\n")
+check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
+load("missions=3\nstop_at=hub_mission\nafter_end=main_menu\nmission_end=complete\n")
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: missions above 1 need stop_at=hub_mission, after_end=hub "
+	.. "and mission_end complete or run_through)") and solo_play_starts == 0, "missions=3 without after_end=hub not refused")
 load("create_operative=space_marine\n")
 check(has_echo("autopilot: invalid create_operative 'space_marine', using nil"), "invalid archetype not reported")
 
@@ -941,6 +947,40 @@ check(completions == 1 and has_echo("autopilot: completing the mission"), "missi
 mod.on_game_state_changed("exit", "GameplayStateRun")
 check(quits == 1 and has_echo("autopilot: quitting (mission ended)"), "mission from the hub did not end the run")
 
+-- missions=2 with after_end=hub: after the first mission the game returns to the hub by itself;
+-- the run reports the mission and the operative there and starts the next mission from the hub
+-- without the hub checks, and quits back in the hub after the second.
+load("stop_at=hub_mission\nafter_end=hub\nmissions=2\nduration_s=30\nmission_end=complete\ntimeout_s=3000")
+journey_ready = true
+blocked = { omnissiah = "loc_narrative_unknown_lock_reason", requisitorium = "loc_narrative_unknown_lock_reason",
+	commissary = "loc_narrative_unknown_lock_reason" }
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit, menu_view = false, "hub", {}, nil
+run(18)
+check(solo_play_starts == 1 and #opened == 2, "first mission not started after the hub checks")
+local hub_queries = #block_queries
+for mission = 1, 2 do
+	mod.on_game_state_changed("exit", "GameplayStateRun")
+	game_mode_name, player_unit, end_conditions = "coop_complete_objective", {}, false
+	run(1)
+	check(count(echoes, "autopilot: mission started") == mission, "mission " .. mission .. " not detected")
+	run(50)
+	check(completions == mission, "mission " .. mission .. " not completed")
+	end_conditions = true
+	run(1)
+	mod.on_game_state_changed("exit", "GameplayStateRun")
+	game_mode_name, player_unit = nil, nil
+	run(5)
+	check(quits == 0 and #leaves == 0, "left or quit while the game went back to the hub")
+	game_mode_name, player_unit = "hub", {}
+	run(2)
+	check(has_echo(string.format("autopilot: mission %d of 2 ended (won)", mission)), "mission " .. mission .. " not reported")
+end
+check(count(echoes, "autopilot: operative level=12 gear=2") >= 3 and solo_play_starts == 2 and #opened == 2
+	and #block_queries == hub_queries, "second hub visit ran the hub checks, or the operative not reported")
+check(quits == 1 and has_echo("autopilot: quitting (returned to the hub)"), "did not quit after the last mission")
+
 -- stop_at=hub_mission: a failed hub check quits before any mission; SoloPlay refusing the hub
 -- start fails the run.
 load("stop_at=hub_mission\ntimeout_s=2000")
@@ -1008,7 +1048,7 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 -- buy_offer=credits with stop_at=main_menu: buys the first active offer the credits cover, then quits
 -- once the purchase resolved and a second wallet echo shows the new balance.
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=credits)"), "buy_offer not parsed")
+check(has_echo("invulnerable=false, buy_offer=credits, missions=1)"), "buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
 purchase_promise = pending()
@@ -1053,7 +1093,7 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 -- in its order (highest unlock level first), buys the first one the operative's level unlocks, the
 -- credits cover and that is active.
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=armoury)"), "buy_offer=armoury not parsed")
+check(has_echo("invulnerable=false, buy_offer=armoury, missions=1)"), "buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
 	armoury_offer("active", 10, "w1", "currency"), armoury_offer("completed", 10, "w4") }

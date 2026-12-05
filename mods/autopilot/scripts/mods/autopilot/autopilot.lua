@@ -50,11 +50,12 @@ local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
-	"create_operative",
+	"create_operative", "missions",
 }
--- Keys without a default: a whole number from 1, or unset.
-local PLAN_OPTIONAL_COUNTS = { select_operative = true }
+-- Keys that take a whole number from 1; select_operative has no default and stays unset.
+local PLAN_COUNTS = { select_operative = true, missions = true }
 local PLAN_DEFAULTS = {
+	missions = 1,
 	timeout_s = 1200,
 	stop_at = "mission",
 	duration_s = 600,
@@ -106,6 +107,9 @@ local _bots_stuck = {}
 local _protected_units = {} -- player and bot units made invulnerable and unkillable
 local _disables = {} -- per disabled player or bot unit: { state, forced, bots_sent }
 local _mission_lost -- a lost run_through with after_end=main_menu|hub fails at the main menu or hub
+local _mission_outcome -- the game mode's outcome once its end conditions were met
+local _missions_ended = 0 -- missions that ended this run (missions=N plays N from the hub)
+local _plan_refusal -- a plan the mod cannot run; the first update quits with it
 -- after_end=main_menu: the main menu was open during the return (it may close again by itself).
 local _main_menu_arrived
 -- after_end=hub: the main menu was seen on the way back, so the autopilot leaves no more.
@@ -139,7 +143,7 @@ end
 -- Returns the parsed value, or nil when the text is not valid for the key.
 local function _parse_value(key, text)
 	local default = PLAN_DEFAULTS[key]
-	if PLAN_OPTIONAL_COUNTS[key] then
+	if PLAN_COUNTS[key] then
 		local number = tonumber(text)
 		return number and number >= 1 and number % 1 == 0 and number or nil
 	elseif type(default) == "number" then
@@ -1032,6 +1036,12 @@ local function _run_mission(dt)
 	if _plan.invulnerable and not _invulnerable_applied then
 		_make_player_invulnerable()
 	end
+	-- The outcome for the missions=N log, once evaluate_end_conditions set it
+	-- (game_mode_manager.lua:385-390,437-443).
+	local game_mode = Managers.state.game_mode
+	if not _mission_outcome and game_mode:end_conditions_met() then
+		_mission_outcome = tostring(game_mode:end_conditions_met_outcome())
+	end
 
 	if elapsed < _plan.duration_s then
 		return
@@ -1087,6 +1097,17 @@ local function _start_mission_from_hub()
 	_hub_phase = nil
 	_log("starting the SoloPlay mission from the hub")
 	solo_play.start_game("normal")
+end
+
+-- missions=N: back in the hub after mission k < N, forgets the finished mission and starts the
+-- next one from the hub as stop_at=hub_mission does; the hub checks ran on the first visit only.
+local function _start_next_mission()
+	_mission_start_t, _mission_ended, _completion_requested, _invulnerable_applied = nil, nil, nil, nil
+	_mission_outcome, _materials_collected, _flow_end_logged = nil, nil, nil
+	_objectives, _bots_stuck, _protected_units, _disables = {}, {}, {}, {}
+	_run_through_t, _path_distance, _path_total, _path_end_t = nil, nil, nil, nil
+	_hub_return_menu_seen, _hub_return_reached, _main_menu_since_t, _last_menu_action_t = nil, nil, nil, nil
+	_start_mission_from_hub()
 end
 
 -- A view that did not open is reported; only the credits vendor and the inventory fail the run.
@@ -1244,16 +1265,24 @@ end
 -- after the end-of-round screen is left to the main menu as with after_end=main_menu; from there
 -- the game itself must go on to the hub (FullSolo presses the main menu's Play button), so once the
 -- main menu was seen the autopilot only waits. The hub counts as reached as with stop_at=hub; there
--- the wallet and level are echoed before the quit.
+-- the mission count, wallet and level are echoed, then the next of missions=N starts or the run quits.
 local function _return_to_hub()
 	if _hub_return_reached then
-		if _state_report_done() then
-			_quit(_mission_lost and "failed: mission lost" or "returned to the hub")
+		if not _state_report_done() then
+			return
+		elseif _mission_lost then
+			_quit("failed: mission lost")
+		elseif _missions_ended < _plan.missions then
+			_start_next_mission()
+		else
+			_quit("returned to the hub")
 		end
 		return
 	elseif _game_mode_name() == "hub" and _local_player_unit() then
 		_hub_return_reached = true
 		_log("hub reached")
+		_log(string.format("mission %d of %d ended (%s)", _missions_ended, _plan.missions,
+			_mission_outcome or "outcome unknown"))
 		_start_state_report()
 		return
 	elseif _view_active("main_menu_view") then
@@ -1302,6 +1331,8 @@ function mod.update(dt)
 	_clock = _clock + dt
 	if _clock >= _plan.timeout_s then
 		_quit("timeout")
+	elseif _plan_refusal then
+		_quit("failed: " .. _plan_refusal)
 	elseif _mission_ended and _plan.after_end == "hub" then
 		_return_to_hub()
 	elseif _mission_ended or _hub_phase == "leaving" then
@@ -1367,6 +1398,7 @@ function mod.on_game_state_changed(status, state)
 
 	if status == "exit" and state == "GameplayStateRun" then
 		_mission_ended = true
+		_missions_ended = _missions_ended + 1
 		_log("mission ended")
 		if _plan.after_end == "quit" then
 			_quit("mission ended")
@@ -1387,6 +1419,12 @@ if _plan then
 		end
 	end
 	_log("plan loaded (" .. table.concat(parts, ", ") .. ")")
+	-- Only hub_mission starts missions from the hub, only after_end=hub comes back there, and
+	-- mission_end=quit quits the game inside the first mission.
+	if _plan.missions > 1 and not (_plan.stop_at == "hub_mission" and _plan.after_end == "hub"
+		and _plan.mission_end ~= "quit") then
+		_plan_refusal = "missions above 1 need stop_at=hub_mission, after_end=hub and mission_end complete or run_through"
+	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then
 		mod:hook_require(GAMEPLAY_STATE_RUN_PATH, _hook_gameplay_run)
