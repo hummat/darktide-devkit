@@ -61,6 +61,12 @@
 -- tasks' id/criteria.taskType/count/value, reward, fulfilled, the contract's rerollCost:
 -- contracts_view.lua:155-156,400-407, contract_criteria_parser.lua:25-29) and
 -- ContractsService.reroll_task contracts_service.lua:10 (the refreshed contract, contracts.lua:28-34).
+-- buy_blessing: MasteryService.get_all_masteries_by_archetype/check_and_claim_all_masteries_levels/
+-- purchase_traits mastery_service.lua:362,606,443 (masteries by pattern id with traits as
+-- { trait_name, trait_status } :256-266,659-691; purchase_traits resolves with the refused
+-- operations :452-508), Mastery.get_available_points/get_trait_cost/
+-- get_max_blessing_rarity_unlocked_level_by_points_spent/is_mastery_unlocked mastery.lua:636,559,188,750
+-- and the profile's archetype.name (mastery.lua:755-759).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
@@ -89,6 +95,10 @@ local forge
 -- (nil: it never answers), the refreshed contract each reroll returns, reroll calls, a rejection,
 -- presses of the contracts option and the facility view it is pressed in.
 local melk
+-- buy_blessing: the operative's masteries by pattern id as the mastery service returns them
+-- ({ points, locked, traits } with traits.unlocked_rank), points each pattern's claim adds, blessing
+-- costs by rank, service calls, and whether the backend refuses the purchase.
+local shop
 -- Resets of per-feature mock state that load runs.
 local resets = {}
 resets[#resets + 1] = function()
@@ -102,6 +112,9 @@ resets[#resets + 1] = function()
 		views.contracts_view = true
 	end
 	melk.background = { _button_widgets = { { content = { hotspot = { pressed_callback = press } } } } }
+end
+resets[#resets + 1] = function()
+	shop = { masteries = {}, claim = {}, costs = { 1, 2, 3, 4 }, calls = {}, refuse = false }
 end
 
 -- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
@@ -419,6 +432,10 @@ package.preload["scripts/utilities/mastery"] = function()
 		get_max_perk_rarity_unlocked_level = function(mastery_data) return mastery_data.perk_rank end,
 		get_current_expertise_cap = function(mastery_data) return mastery_data.expertise_cap end,
 		get_max_expertise_cap = function(mastery_data) return mastery_data.max_expertise_cap end,
+		get_available_points = function(mastery_data) return mastery_data.points end,
+		get_trait_cost = function(rarity) return shop.costs[rarity] end,
+		get_max_blessing_rarity_unlocked_level_by_points_spent = function(traits) return traits.unlocked_rank end,
+		is_mastery_unlocked = function(mastery_data) return not mastery_data.locked end,
 	}
 end
 package.preload["scripts/settings/item/rank_settings"] = function()
@@ -574,12 +591,40 @@ Managers = {
 				return settled(true, { amount = 150, gear_ids = gear_ids })
 			end,
 		},
-		mastery = { get_mastery_by_pattern = function(_, pattern)
-			forge.calls[#forge.calls + 1] = { "get_mastery_by_pattern", pattern }
-			local mastery_data = forge.masteries[pattern] or {}
-			return settled(true, { current_xp = mastery_data.current_xp, perk_rank = mastery_data.perk_rank,
-				expertise_cap = mastery_data.expertise_cap, max_expertise_cap = mastery_data.max_expertise_cap })
-		end },
+		mastery = {
+			get_mastery_by_pattern = function(_, pattern)
+				forge.calls[#forge.calls + 1] = { "get_mastery_by_pattern", pattern }
+				if shop.masteries[pattern] then
+					shop.calls[#shop.calls + 1] = "get_mastery_by_pattern " .. pattern
+					return settled(true, shop.masteries[pattern])
+				end
+				local mastery_data = forge.masteries[pattern] or {}
+				return settled(true, { current_xp = mastery_data.current_xp, perk_rank = mastery_data.perk_rank,
+					expertise_cap = mastery_data.expertise_cap, max_expertise_cap = mastery_data.max_expertise_cap })
+			end,
+			get_all_masteries_by_archetype = function(_, archetype_name)
+				shop.calls[#shop.calls + 1] = "get_all_masteries_by_archetype " .. archetype_name
+				return settled(true, shop.masteries)
+			end,
+			check_and_claim_all_masteries_levels = function(_, masteries_data)
+				shop.calls[#shop.calls + 1] = "check_and_claim_all_masteries_levels"
+				for pattern, points in pairs(shop.claim) do
+					masteries_data[pattern].points = masteries_data[pattern].points + points
+				end
+				shop.claim = {}
+				return settled(true, {})
+			end,
+			purchase_traits = function(_, pattern, traits_data)
+				local op = traits_data[1]
+				shop.calls[#shop.calls + 1] = string.format("purchase_traits %s %d %s %d %d", pattern, #traits_data,
+					op.trait_name, op.rarity, op.index)
+				if shop.refuse then return settled(true, { op }) end
+				local mastery_data = shop.masteries[pattern]
+				mastery_data.traits[op.index].trait_status[op.rarity] = "seen"
+				mastery_data.points = mastery_data.points - shop.costs[op.rarity]
+				return settled(true, {})
+			end,
+		},
 		profiles = { equip_items_in_slots = function(_, character_id, gear_ids, names)
 			equipping.calls[#equipping.calls + 1] = { character_id = character_id, gear_ids = gear_ids, names = names }
 			return equipping.promise or settled(true, {})
@@ -669,23 +714,23 @@ check(files[PLAN_PATH] == nil, "plan file not deleted")
 check(has_echo("autopilot: invalid timeout_s 'abc', using 1200"), "invalid number not reported")
 check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid choice not reported")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
-	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, contracts=false, missions=1)"),
+	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
 	"plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
 load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
-	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, contracts=false, missions=1)"),
+	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
 	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_operative=2\n")
-check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
 	"select_operative not parsed")
 load("select_operative=0\n")
 check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
 load("create_operative=ogryn\n")
-check(has_echo("invulnerable=false, equip_bought=false, contracts=false, create_operative=ogryn, missions=1)"),
+check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, contracts=false, create_operative=ogryn, missions=1)"),
 	"create_operative not parsed")
 load("missions=0\n")
 check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
@@ -1217,7 +1262,7 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 -- buy_offer=credits with stop_at=main_menu: buys the first active offer the credits cover, then quits
 -- once the purchase resolved and a second wallet echo shows the new balance.
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
 	"buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
@@ -1263,7 +1308,7 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 -- in its order (highest unlock level first), buys the first one the operative's level unlocks, the
 -- credits cover and that is active.
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
 	"buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
@@ -1286,7 +1331,7 @@ check(#purchases == 0 and has_echo(
 
 -- equip_bought needs buy_offer: without it the plan is refused before anything runs.
 load("equip_bought=true\ntimeout_s=1000")
-check(has_echo("invulnerable=false, equip_bought=true, contracts=false, missions=1)"), "equip_bought not parsed")
+check(has_echo("invulnerable=false, equip_bought=true, buy_blessing=false, contracts=false, missions=1)"), "equip_bought not parsed")
 views.main_menu_view = true
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: equip_bought needs buy_offer)") and #equipping.calls == 0
@@ -1396,7 +1441,7 @@ end
 load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,add_expertise,replace_perk,replace_blessing\n"
 	.. "equip_bought=true\ntimeout_s=1000")
 check(has_echo("buy_offer=credits, equip_bought=true, craft=upgrade_rarity,add_expertise,replace_perk,replace_blessing, "
-	.. "contracts=false, missions=1)"), "craft not parsed")
+	.. "buy_blessing=false, contracts=false, missions=1)"), "craft not parsed")
 forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a), ["gear-2"] = { name = "other" } }
 forge.results = { crafted(2, 320, 20, perk_a, bless_a), crafted(2, 330, 30, perk_a, bless_a),
 	crafted(2, 335, 30, perk_b, bless_a), crafted(2, 335, 30, perk_b, bless_z) }
@@ -1662,6 +1707,57 @@ for plan, refusal in pairs({
 	views.main_menu_view = true
 	run(1)
 	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"), "contracts plan not refused: " .. refusal)
+end
+
+-- buy_blessing with stop_at=hub: after the wallet echo the masteries are claimed and read again;
+-- the first unlocked mastery by pattern id with points gets the blessing rank that costs the
+-- fewest points, of the blessings with a master item, past the highest bought rank.
+local LOCKED = "loc_narrative_unknown_lock_reason"
+local function run_blessing(masteries, claim, refuse)
+	load("stop_at=hub\nbuy_blessing=true\ntimeout_s=1000")
+	shop.masteries, shop.claim, shop.refuse = masteries, claim or {}, refuse
+	journey_ready = true
+	blocked = { omnissiah = LOCKED, requisitorium = LOCKED, commissary = LOCKED }
+	run_hub_visit()
+end
+local function blessing_masteries()
+	local traits = {
+		{ trait_name = "unknown", trait_status = { "unseen", "unseen", "unseen", "unseen" } },
+		{ trait_name = "bless_a", trait_status = { "seen", "unseen", "unseen", "unseen" } },
+		{ trait_name = "bless_b", trait_status = { "invalid", "unseen", "unseen", "unseen" } },
+		{ trait_name = "bless_c", trait_status = { "unseen", "unseen", "unseen", "unseen" } },
+		{ trait_name = "bless_d", trait_status = { "invalid", "seen", "seen", "seen" } },
+		unlocked_rank = 2,
+	}
+	return { w1_p1 = { points = 9, locked = true, traits = {} }, w3_p1 = { points = 0, traits = traits },
+		w4_p1 = { points = 5, traits = {} } }
+end
+run_blessing(blessing_masteries(), { w3_p1 = 3 })
+check(has_echo("buy_blessing=true, contracts=false"), "buy_blessing not parsed")
+check(table.concat(shop.calls, ",") == "get_all_masteries_by_archetype veteran,check_and_claim_all_masteries_levels,"
+	.. "get_all_masteries_by_archetype veteran,purchase_traits w3_p1 1 bless_c 1 4,get_mastery_by_pattern w3_p1",
+	"blessing not bought as the mastery view does: " .. table.concat(shop.calls, ","))
+local bought_at = echo_index("autopilot: blessing bought pattern=w3_p1 trait=bless_c rank=1 points=3->2")
+check(bought_at and bought_at > echo_index("autopilot: wallet credits=1000 marks=50 plasteel=7 diamantine=?")
+	and quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "blessing hub run did not pass")
+
+-- Without points (after the claim), or with the purchase refused, the run fails.
+run_blessing({ w1_p1 = { points = 9, locked = true, traits = {} }, w3_p1 = { points = 0, traits = {} } })
+check(#shop.calls == 3 and has_echo("autopilot: buy blessing failed (no mastery with available points)")
+	and has_echo("autopilot: quitting (failed: buy blessing failed (no mastery with available points))"),
+	"no mastery with points not a failure")
+run_blessing(blessing_masteries(), { w3_p1 = 3 }, true)
+check(has_echo("autopilot: quitting (failed: buy blessing failed (purchase of bless_c rank 1 refused))"),
+	"refused blessing purchase not a failure")
+
+for plan, refusal in pairs({
+	["buy_blessing=true"] = "buy_blessing needs stop_at=hub or hub_mission",
+	["buy_blessing=true\nstop_at=mission"] = "buy_blessing needs stop_at=hub or hub_mission",
+}) do
+	load(plan .. "\ntimeout_s=1000")
+	views.main_menu_view = true
+	run(1)
+	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"), "buy_blessing plan not refused: " .. refusal)
 end
 
 -- create_operative with stop_at=hub: after the main menu's state echo the creator opens like the

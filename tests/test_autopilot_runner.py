@@ -82,6 +82,9 @@ class RunnerOptionTest(unittest.TestCase):
     def test_contracts_outside_the_hub(self):
         self.assertIn("--contracts needs --stop-at hub or hub_mission", self.refused("--contracts"))
 
+    def test_buy_blessing_outside_the_hub(self):
+        self.assertIn("--buy-blessing needs --stop-at hub or hub_mission", self.refused("--buy-blessing"))
+
     def test_contract_reroll_without_contracts(self):
         stderr = self.refused("--stop-at", "hub", "--contract-reroll", "1")
         self.assertIn("--contract-reroll needs --contracts", stderr)

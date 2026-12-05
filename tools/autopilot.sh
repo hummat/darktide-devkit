@@ -38,6 +38,10 @@ Usage: tools/autopilot.sh [options]
                          replace_perk (first perk), replace_blessing (first blessing), sacrifice (into
                          the weapon family's mastery; last, not with --equip-bought). Runs before
                          --equip-bought. Needs --buy-offer and --stop-at hub or hub_mission
+  --buy-blessing         in the hub, after the purchase, craft and equip steps, claim the operative's
+                         weapon mastery levels and buy the cheapest blessing rank of the first
+                         mastery with points, through the game's mastery service as the mastery view
+                         does. Needs --stop-at hub or hub_mission
   --contracts            in the hub, after the purchase step, open Melk's facility and its contracts
                          option as the player does (the game then fetches or creates the contract)
                          and log the contract's tasks. Needs --stop-at hub or hub_mission
@@ -92,6 +96,7 @@ select_operative=""
 buy_offer=""
 equip_bought=false
 craft=""
+buy_blessing=false
 contracts=false
 contract_reroll=""
 create_operative=""
@@ -112,8 +117,8 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --equip-bought | --craft | --contracts | --contract-reroll | --create-operative | --missions | \
-		--set) plan_options+=("$1") ;;&
+		--buy-offer | --equip-bought | --craft | --buy-blessing | --contracts | --contract-reroll | --create-operative | \
+		--missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -124,6 +129,7 @@ while [[ $# -gt 0 ]]; do
 	--buy-offer) buy_offer="$2"; shift 2 ;;
 	--equip-bought) equip_bought=true; shift ;;
 	--craft) craft="$2"; shift 2 ;;
+	--buy-blessing) buy_blessing=true; shift ;;
 	--contracts) contracts=true; shift ;;
 	--contract-reroll) contract_reroll="$2"; shift 2 ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
@@ -172,6 +178,9 @@ if [[ -n "$craft" ]]; then
 	[[ ",$craft," != *,sacrifice,* || "$equip_bought" == false ]] ||
 		die "--craft sacrifice destroys the item --equip-bought equips"
 fi
+# The mastery view is a hub view; the blessing purchase runs in the hub.
+[[ "$buy_blessing" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--buy-blessing needs --stop-at hub or hub_mission"
 # Melk is a hub facility; the contracts run in the hub after the purchase step.
 [[ "$contracts" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
 	die "--contracts needs --stop-at hub or hub_mission"
@@ -319,6 +328,7 @@ else
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
 		printf 'equip_bought=%s\n' "$equip_bought"
 		[[ -z "$craft" ]] || printf 'craft=%s\n' "$craft"
+		printf 'buy_blessing=%s\n' "$buy_blessing"
 		printf 'contracts=%s\n' "$contracts"
 		[[ -z "$contract_reroll" ]] || printf 'contract_reroll=%s\n' "$contract_reroll"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"

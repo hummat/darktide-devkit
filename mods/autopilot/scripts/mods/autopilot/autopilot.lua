@@ -51,7 +51,7 @@ local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
-	"equip_bought", "craft", "contracts", "contract_reroll", "create_operative", "missions",
+	"equip_bought", "craft", "buy_blessing", "contracts", "contract_reroll", "create_operative", "missions",
 }
 -- Keys that take a whole number from 1; select_operative and contract_reroll have no default and stay unset.
 local PLAN_COUNTS = { select_operative = true, contract_reroll = true, missions = true }
@@ -64,6 +64,7 @@ local PLAN_DEFAULTS = {
 	after_end = "quit",
 	invulnerable = false,
 	equip_bought = false,
+	buy_blessing = false,
 	contracts = false,
 }
 local PLAN_CHOICES = {
@@ -119,6 +120,8 @@ local _equip
 -- craft: { index, item, op = { state = "pending"|"done"|"failed", args, before, after, item, reason },
 -- failure, finished }; index is the plan's current operation, item the bought item as it is now.
 local _craft
+-- buy_blessing: { state = "pending"|"bought"|"failed", text, reason, failure, logged }
+local _blessing
 -- contracts: { step = "open"|"fetch"|"reroll"|"close"|"done", t, data, rerolls, reroll, failure };
 -- data is the contract as the view or the last reroll returned it, reroll the running reroll
 -- { state = "pending"|"ok"|"failed", data, reason }.
@@ -870,6 +873,137 @@ local function _equip_done()
 		_log(string.format("equipped %s in %s", _equip.master_id, _equip.slot))
 	else
 		_log("equip failed (" .. _equip.reason .. ")")
+	end
+	return true
+end
+
+-- buy_blessing: the blessing rank the mastery view lets the player buy that costs the fewest
+-- points; the first in the view's order on equal cost. The view lists the mastery's traits (the
+-- weapon family's sticker book sorted by name, mastery_service.lua:659-691) that have a master
+-- item; per trait its ranks not "invalid", of which it offers the one after the highest "seen"
+-- one at Mastery.get_trait_cost (mastery_view.lua:866-917). That rank can be bought when the cost
+-- is within the available points, the rank within the rank the spent points unlocked and not
+-- already bought (MasteryView._can_trait_be_acquired, mastery_view.lua:1132-1144).
+local function _cheapest_blessing(Mastery, traits, points)
+	local MasterItems = require("scripts/backend/master_items")
+	local unlocked_rank = Mastery.get_max_blessing_rarity_unlocked_level_by_points_spent(traits)
+	local best
+	for index, trait in ipairs(traits) do
+		local status = trait.trait_status
+		if MasterItems.get_item(trait.trait_name) then
+			local ranks, highest_seen = {}, 0
+			for rank = 1, #status do
+				if status[rank] ~= "invalid" then
+					ranks[#ranks + 1] = rank
+					highest_seen = status[rank] == "seen" and #ranks or highest_seen
+				end
+			end
+			if #ranks > 0 then
+				local current = highest_seen > 0 and ranks[highest_seen] or 0
+				local next_rank = ranks[math.min(highest_seen + 1, #ranks)]
+				local cost = Mastery.get_trait_cost(next_rank)
+				if cost <= points and next_rank <= unlocked_rank and current ~= next_rank
+					and not (best and best.cost <= cost) then
+					best = { trait_name = trait.trait_name, rarity = next_rank, index = index, cost = cost }
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- buy_blessing: buys one blessing rank with mastery points as the mastery view does. First the
+-- operative's masteries are claimed as the inventory claims them on open
+-- (inventory_background_view.lua:3311-3321: get_all_masteries_by_archetype, then
+-- MasteryService.check_and_claim_all_masteries_levels, mastery_service.lua:606-653), then read
+-- again for the claimed points. The mastery is the first by pattern id that the overview lets the
+-- player open (Mastery.is_mastery_unlocked, masteries_overview_view.lua:288,636) with available
+-- points (Mastery.get_available_points, mastery.lua:636-643, as masteries_overview_view.lua:263)
+-- and a rank to buy; the purchase is the view's on exit, MasteryService.purchase_traits with the
+-- view's { trait_name, rarity, index } (mastery_view.lua:835-845,1198-1203), which resolves with the
+-- traits the backend refused and reloads the sticker book (mastery_service.lua:443-509). The
+-- mastery read afterwards (get_mastery_by_pattern, :419) shows the rank and the points left.
+local function _start_blessing()
+	local blessing = { state = "pending" }
+	_blessing = blessing
+	local Mastery = require("scripts/utilities/mastery")
+	local mastery_service = Managers.data_service.mastery
+	local archetype_name = Managers.player:local_player(1):profile().archetype.name
+	local function fail(reason)
+		blessing.state, blessing.reason = "failed", reason
+	end
+
+	mastery_service:get_all_masteries_by_archetype(archetype_name):next(function(masteries_data)
+		return mastery_service:check_and_claim_all_masteries_levels(masteries_data)
+	end):next(function()
+		return mastery_service:get_all_masteries_by_archetype(archetype_name)
+	end):next(function(masteries_data)
+		local patterns = {}
+		for pattern in pairs(masteries_data or {}) do
+			patterns[#patterns + 1] = pattern
+		end
+		table.sort(patterns)
+		local first_with_points, points, pattern, trait
+		for _, candidate in ipairs(patterns) do
+			local mastery_data = masteries_data[candidate]
+			local available = Mastery.is_mastery_unlocked(mastery_data)
+				and Mastery.get_available_points(mastery_data, mastery_data.traits) or 0
+			if available > 0 then
+				first_with_points = first_with_points or string.format("pattern=%s points=%d", candidate, available)
+				trait = _cheapest_blessing(Mastery, mastery_data.traits or {}, available)
+				if trait then
+					pattern, points = candidate, available
+					break
+				end
+			end
+		end
+		if not first_with_points then
+			return fail("no mastery with available points")
+		elseif not trait then
+			return fail("no blessing rank within the available points, first " .. first_with_points)
+		end
+
+		local purchase = { { trait_name = trait.trait_name, rarity = trait.rarity, index = trait.index } }
+		return mastery_service:purchase_traits(pattern, purchase):next(function(failed_traits)
+			if #failed_traits > 0 then
+				return fail(string.format("purchase of %s rank %d refused", trait.trait_name, trait.rarity))
+			end
+			return mastery_service:get_mastery_by_pattern(pattern):next(function(mastery_data)
+				local bought
+				for _, entry in ipairs(mastery_data.traits or {}) do
+					bought = bought or entry.trait_name == trait.trait_name and entry.trait_status[trait.rarity] == "seen"
+				end
+				if not bought then
+					return fail(string.format("%s rank %d not unlocked after the purchase", trait.trait_name, trait.rarity))
+				end
+				blessing.state = "bought"
+				blessing.text = string.format("blessing bought pattern=%s trait=%s rank=%d points=%d->%d", pattern,
+					trait.trait_name, trait.rarity, points, Mastery.get_available_points(mastery_data, mastery_data.traits))
+			end)
+		end)
+	end):catch(function(error)
+		fail(_short_reason(error))
+	end)
+end
+
+-- Echoes the blessing purchase once it resolved; it starts after the purchase, crafting and
+-- equip. True once nothing is left to wait for.
+local function _blessing_done()
+	if not _plan.buy_blessing or (_blessing and _blessing.logged) then
+		return true
+	elseif not _blessing then
+		_start_blessing()
+		return false
+	elseif _blessing.state == "pending" then
+		return false
+	end
+
+	_blessing.logged = true
+	if _blessing.state == "bought" then
+		_log(_blessing.text)
+	else
+		_blessing.failure = "buy blessing failed (" .. _blessing.reason .. ")"
+		_log(_blessing.failure)
 	end
 	return true
 end
@@ -1698,13 +1832,14 @@ local function _run_hub()
 		return
 	elseif _hub_step == "wallet" then
 		-- The main menu's wallet echo, purchase and equip, in the hub; the crafting runs between
-		-- the purchase and the equip. Then the contracts, before the facility views.
+		-- the purchase and the equip, the blessing purchase after them. Then the contracts, before
+		-- the facility views.
 		if not _state_report_done() then
 			return
 		elseif _plan.buy_offer and not _purchase then
 			_start_purchase()
 			return
-		elseif not _purchase_done() or not _craft_done() or not _equip_done() then
+		elseif not _purchase_done() or not _craft_done() or not _equip_done() or not _blessing_done() then
 			return
 		end
 		if _purchase and _purchase.state == "failed" then
@@ -1713,6 +1848,8 @@ local function _run_hub()
 			_hub_failure = _hub_failure or _craft.failure
 		elseif _equip and _equip.state == "failed" then
 			_hub_failure = _hub_failure or ("equip failed (" .. _equip.reason .. ")")
+		elseif _blessing and _blessing.failure then
+			_hub_failure = _hub_failure or _blessing.failure
 		end
 
 		_hub_step = _plan.contracts and "contracts" or "next_view"
@@ -2001,6 +2138,9 @@ if _plan then
 		_plan_refusal = "contracts needs stop_at=hub or hub_mission"
 	elseif _plan.contract_reroll and not _plan.contracts then
 		_plan_refusal = "contract_reroll needs contracts"
+	-- The mastery view opens from the inventory, which the hub's run reaches.
+	elseif _plan.buy_blessing and not HUB_STOPS[_plan.stop_at] then
+		_plan_refusal = "buy_blessing needs stop_at=hub or hub_mission"
 	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then
