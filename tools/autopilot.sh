@@ -28,6 +28,9 @@ Usage: tools/autopilot.sh [options]
                          armoury: the first Brunt's armoury weapon the armoury view would let the
                          operative buy (unlocked at its level, credits cover it). The continue (or
                          the --stop-at main_menu quit) waits for the purchase
+  --equip-bought         after --buy-offer bought, equip the first bought item in its first slot
+                         through the game's profiles service; the mission start logs that slot of
+                         the operative's loadout. Needs --buy-offer
   --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
                          zealot, psyker, ogryn, adamant, broker, cryptic) through the game's creator,
                          named Autopilot, prologue skipped; the game then selects it and goes to the
@@ -75,6 +78,7 @@ after_end=quit
 invulnerable=false
 select_operative=""
 buy_offer=""
+equip_bought=false
 create_operative=""
 missions=1
 extra_keys=()
@@ -93,7 +97,7 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --create-operative | --missions | --set) plan_options+=("$1") ;;&
+		--buy-offer | --equip-bought | --create-operative | --missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -102,6 +106,7 @@ while [[ $# -gt 0 ]]; do
 	--invulnerable) invulnerable=true; shift ;;
 	--select-operative) select_operative="$2"; shift 2 ;;
 	--buy-offer) buy_offer="$2"; shift 2 ;;
+	--equip-bought) equip_bought=true; shift ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
 	--missions) missions="$2"; shift 2 ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
@@ -135,6 +140,7 @@ fi
 	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"
 [[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury ]] ||
 	die "--buy-offer takes credits or armoury"
+[[ "$equip_bought" == false || -n "$buy_offer" ]] || die "--equip-bought needs --buy-offer"
 if [[ -n "$create_operative" ]]; then
 	[[ "$create_operative" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)$ ]] ||
 		die "--create-operative takes veteran, zealot, psyker, ogryn, adamant, broker or cryptic"
@@ -275,6 +281,7 @@ else
 			"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
 		[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
+		printf 'equip_bought=%s\n' "$equip_bought"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
 		printf 'missions=%s\n' "$missions"
 		for entry in "${extra_keys[@]}"; do
@@ -293,7 +300,7 @@ if [[ "$manual" == true ]]; then
 	echo "Launching Darktide (manual session, no plan; play, then quit the game)"
 else
 	echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
-		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable missions=$missions${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${extra_keys[*]:+ ${extra_keys[*]}})"
+		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable missions=$missions${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer} equip_bought=$equip_bought${extra_keys[*]:+ ${extra_keys[*]}})"
 fi
 steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS

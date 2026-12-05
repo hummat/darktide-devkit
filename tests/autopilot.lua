@@ -31,7 +31,14 @@
 -- ui_manager.lua:591,643, ClassSelectionView._character_create class_selection_view.lua:28,
 -- CharacterAppearanceView._pages/_character_create_promise character_appearance_view.lua:82,110,171,
 -- CharacterCreate.archetype_options/set_archetype/set_name/set_companion_name/completed/failed
--- character_create.lua:1030,868,1271,1279,1440,1444)
+-- character_create.lua:1030,868,1271,1279,1440,1444), ProfilesService.equip_items_in_slots
+-- profiles_service.lua:164, HumanPlayer.peer_id/local_player_id/character_id human_player.lua:76,80,88,
+-- ConnectionManager.is_client/is_host connection_manager.lua:245,249,
+-- ProfileSynchronizationManager.synchronizer_host profile_synchronization_manager.lua:37,
+-- ProfileSynchronizerHost.profile_changed profile_synchronizer_host.lua:263, bought items as backend
+-- gear (uuid, masterDataInstance.id, slots: offer.lua:85-93, store_service.lua:253-262,
+-- master_items.lua:54-58), profile.loadout items' name/gear_id (profile_utils.lua:356-379,
+-- master_items.lua:186-208)
 -- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
@@ -52,6 +59,8 @@ local bots, protected, bot_teleports, char_states, disabling, assisted, outcome
 local wallet_amounts, wallet_error, offers, armoury_offers, purchases, purchase_promise
 local pickup_system, picked_by, journey_ready, blocked, block_queries, opened, closed, vendor_activates
 local class_view, appearance_view, event_args
+-- equip_bought: the profile's loadout, equip calls, the equip's promise, host or not, profile syncs
+local equipping
 
 -- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
 -- upload's promise would (character_create.lua:1448-1463).
@@ -383,9 +392,15 @@ Managers = {
 	end },
 	player = {
 		local_player = function()
-			return { player_unit = player_unit, profile = function()
-				return { current_level = 12, archetype = { name = "veteran" } }
-			end }
+			return {
+				player_unit = player_unit,
+				profile = function()
+					return { current_level = 12, archetype = { name = "veteran" }, loadout = equipping.loadout }
+				end,
+				character_id = function() return "char-1" end,
+				peer_id = function() return "peer-1" end,
+				local_player_id = function() return 1 end,
+			}
 		end,
 		players = function()
 			local players = { {
@@ -432,6 +447,10 @@ Managers = {
 			end,
 		},
 		gear = { fetch_gear = function() return settled(true, { g1 = {}, g2 = {} }) end },
+		profiles = { equip_items_in_slots = function(_, character_id, gear_ids, names)
+			equipping.calls[#equipping.calls + 1] = { character_id = character_id, gear_ids = gear_ids, names = names }
+			return equipping.promise or settled(true, {})
+		end },
 		mission_board = {
 			has_cached_progression_data = function() return journey_ready end,
 			get_block_reason = function(_, kind, key)
@@ -440,6 +459,15 @@ Managers = {
 			end,
 		},
 	},
+	connection = {
+		is_host = function() return equipping.host end,
+		is_client = function() return false end,
+	},
+	profile_synchronization = { synchronizer_host = function()
+		return { profile_changed = function(_, peer_id, local_player_id)
+			equipping.synced[#equipping.synced + 1] = peer_id .. ":" .. local_player_id
+		end }
+	end },
 	mechanism = {
 		change_mechanism = function(_, name) mechanism_calls[#mechanism_calls + 1] = "change_mechanism " .. name end,
 		trigger_event = function(_, event) mechanism_calls[#mechanism_calls + 1] = "trigger_event " .. event end,
@@ -460,6 +488,7 @@ local function load(plan_text)
 	selection_promise = pending()
 	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
 	offers, armoury_offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, {}, nil
+	equipping = { loadout = {}, calls = {}, host = false, synced = {} }
 	pickup_system, picked_by = new_pickup_system({}), {}
 	journey_ready, blocked, block_queries, opened, closed, vendor_activates = false, {}, {}, {}, {}, true
 	objective_system = new_objective_system()
@@ -504,20 +533,22 @@ check(files[PLAN_PATH] == nil, "plan file not deleted")
 check(has_echo("autopilot: invalid timeout_s 'abc', using 1200"), "invalid number not reported")
 check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid choice not reported")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
-	.. "mission_end=complete, after_end=quit, invulnerable=false, missions=1)"), "plan loaded line wrong")
+	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, missions=1)"), "plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
 load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
-	.. "mission_end=run_through, after_end=quit, invulnerable=false, missions=1)"), "hub or run_through not parsed")
+	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, missions=1)"),
+	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_operative=2\n")
-check(has_echo("invulnerable=false, select_operative=2, missions=1)"), "select_operative not parsed")
+check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, missions=1)"), "select_operative not parsed")
 load("select_operative=0\n")
 check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
 load("create_operative=ogryn\n")
-check(has_echo("invulnerable=false, create_operative=ogryn, missions=1)"), "create_operative not parsed")
+check(has_echo("invulnerable=false, equip_bought=false, create_operative=ogryn, missions=1)"),
+	"create_operative not parsed")
 load("missions=0\n")
 check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
 load("missions=3\nstop_at=hub_mission\nafter_end=main_menu\nmission_end=complete\n")
@@ -1048,7 +1079,7 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 -- buy_offer=credits with stop_at=main_menu: buys the first active offer the credits cover, then quits
 -- once the purchase resolved and a second wallet echo shows the new balance.
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=credits, missions=1)"), "buy_offer not parsed")
+check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, missions=1)"), "buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
 purchase_promise = pending()
@@ -1093,7 +1124,8 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 -- in its order (highest unlock level first), buys the first one the operative's level unlocks, the
 -- credits cover and that is active.
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=armoury, missions=1)"), "buy_offer=armoury not parsed")
+check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, missions=1)"),
+	"buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
 	armoury_offer("active", 10, "w1", "currency"), armoury_offer("completed", 10, "w4") }
@@ -1112,6 +1144,78 @@ run(7)
 check(#purchases == 0 and has_echo(
 	"autopilot: quitting (failed: purchase failed (no affordable active unlocked armoury offer of 2))"),
 	"armoury without a buyable offer not a failure")
+
+-- equip_bought needs buy_offer: without it the plan is refused before anything runs.
+load("equip_bought=true\ntimeout_s=1000")
+check(has_echo("invulnerable=false, equip_bought=true, missions=1)"), "equip_bought not parsed")
+views.main_menu_view = true
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: equip_bought needs buy_offer)") and #equipping.calls == 0
+	and #purchases == 0, "equip_bought without buy_offer not refused")
+
+-- equip_bought in the hub: after the purchase and the new balance, the first bought item goes into
+-- its first slot through the profiles service, the host syncs the changed profile, the hub checks
+-- go on, and the mission start reports that slot of the local player's loadout.
+local bought_item = { uuid = "gear-1", masterDataInstance = { id = "content/items/weapons/w3" },
+	slots = { "slot_primary", "slot_secondary" } }
+load("stop_at=hub_mission\nbuy_offer=credits\nequip_bought=true\nduration_s=30\nmission_end=complete\ntimeout_s=2000")
+purchase_promise = settled(true, { items = { bought_item, { uuid = "gear-2",
+	masterDataInstance = { id = "content/items/weapons/w4" }, slots = { "slot_secondary" } } } })
+journey_ready, equipping.host = true, true
+blocked = { omnissiah = "loc_narrative_unknown_lock_reason", requisitorium = "loc_narrative_unknown_lock_reason",
+	commissary = "loc_narrative_unknown_lock_reason" }
+views.main_menu_view = true
+run(6)
+check(#equipping.calls == 0, "equipped at the main menu instead of the hub")
+views.main_menu_view, game_mode_name, player_unit, menu_view = false, "hub", {}, nil
+run(30)
+local equip = equipping.calls[1]
+local slot_count = 0
+for _ in pairs(equip and equip.gear_ids or {}) do slot_count = slot_count + 1 end
+check(#equipping.calls == 1 and equip.character_id == "char-1" and slot_count == 1 and equip.gear_ids.slot_primary == "gear-1"
+	and next(equip.names) == nil, "bought item not equipped by gear id in its first slot")
+local equipped = echo_index("autopilot: equipped content/items/weapons/w3 in slot_primary")
+check(equipped and echo_index("autopilot: bought offer 1 of 1 price=300 credits; items=2") < equipped
+	and equipped < echo_index("autopilot: hub view credits_vendor_background_view opened"),
+	"equip not reported between the purchase and the vendor")
+check(#equipping.synced == 1 and equipping.synced[1] == "peer-1:1", "changed profile not synced by the host")
+check(solo_play_starts == 1 and quits == 0, "mission not started after the hub checks with the equip")
+equipping.loadout.slot_primary = { name = "content/items/weapons/w3", gear_id = "gear-1" }
+game_mode_name, player_unit = "coop_complete_objective", {}
+run(1)
+check(echo_index("autopilot: mission loadout slot_primary=content/items/weapons/w3") == echo_index(
+	"autopilot: mission started") + 1, "mission loadout not reported at the mission start")
+
+-- equip_bought before a SoloPlay start from the main menu: the start waits for the equip; the main
+-- menu is neither host nor client, so nothing is synced; a loadout without the equipped item is a
+-- mismatch.
+load("buy_offer=credits\nequip_bought=true\ntimeout_s=1000")
+purchase_promise, equipping.promise = settled(true, { items = { bought_item } }), pending()
+views.main_menu_view = true
+run(30)
+check(#equipping.calls == 1 and solo_play_starts == 0, "SoloPlay started before the equip resolved")
+equipping.promise.on_done()
+run(3)
+check(solo_play_starts == 1 and has_echo("autopilot: equipped content/items/weapons/w3 in slot_primary")
+	and #equipping.synced == 0, "SoloPlay not started after the equip, or synced from the main menu")
+equipping.loadout.slot_primary = { name = "content/items/weapons/w1", gear_id = "gear-0" }
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+run(1)
+check(has_echo("autopilot: mission loadout slot_primary=content/items/weapons/w1 mismatch"),
+	"loadout without the equipped item not a mismatch")
+
+-- A rejected equip in the hub is reported, the hub checks go on, and the run fails with it.
+load("stop_at=hub\nbuy_offer=credits\nequip_bought=true\ntimeout_s=1000")
+purchase_promise, equipping.promise = settled(true, { items = { bought_item } }), settled(false, { code = 403 })
+journey_ready = true
+blocked = { omnissiah = "loc_narrative_unknown_lock_reason", requisitorium = "loc_narrative_unknown_lock_reason",
+	commissary = "loc_narrative_unknown_lock_reason" }
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(30)
+check(has_echo("autopilot: equip failed (403)") and #opened == 2 and quits == 1
+	and has_echo("autopilot: quitting (failed: equip failed (403))"), "rejected hub equip not a failure")
 
 -- create_operative with stop_at=hub: after the main menu's state echo the creator opens like the
 -- create button; the archetype is set at the class selection, the name once the appearance view

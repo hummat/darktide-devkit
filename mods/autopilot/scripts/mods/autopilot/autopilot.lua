@@ -50,7 +50,7 @@ local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
-	"create_operative", "missions",
+	"equip_bought", "create_operative", "missions",
 }
 -- Keys that take a whole number from 1; select_operative has no default and stays unset.
 local PLAN_COUNTS = { select_operative = true, missions = true }
@@ -62,6 +62,7 @@ local PLAN_DEFAULTS = {
 	mission_end = "quit",
 	after_end = "quit",
 	invulnerable = false,
+	equip_bought = false,
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
@@ -94,8 +95,10 @@ local _operative_selected
 local _selection_write -- stop_at=main_menu: nil, "pending", "ok", "failed"
 -- Wallet and gear read at each settled main menu: { started_t, wallets, wallet_error, gear, logged }
 local _state_report
--- buy_offer: { state = "pending"|"bought"|"failed", text, items, reason, logged }
+-- buy_offer: { state = "pending"|"bought"|"failed", text, items, item, reason, logged }
 local _purchase
+-- equip_bought: { state = "pending"|"equipped"|"failed", slot, gear_id, master_id, reason, logged }
+local _equip
 -- mission_end=run_through
 local MainPathQueries
 local PlayerMovement
@@ -488,7 +491,7 @@ local function _start_purchase()
 		end
 		purchase.text = text
 		return store:purchase_item(chosen):next(function(result)
-			purchase.state, purchase.items = "bought", #result.items
+			purchase.state, purchase.items, purchase.item = "bought", #result.items, result.items[1]
 		end)
 	end):catch(function(error)
 		purchase.state, purchase.reason = "failed", _short_reason(error)
@@ -512,6 +515,78 @@ local function _purchase_done()
 	end
 	_log("purchase failed (" .. _purchase.reason .. ")")
 	return true
+end
+
+-- equip_bought: equips the first bought item in its first slot as Items.equip_slot_items does
+-- (items.lua:1245-1307): ProfilesService.equip_items_in_slots with the gear id by slot and no
+-- names (profiles_service.lua:164-172; a PUT of instanceId and slotId, characters.lua:32-55), then
+-- the profile refresh: a host refetches the operative's profile and syncs it
+-- (ProfileSynchronizerHost.profile_changed profile_synchronizer_host.lua:232-268), a client asks the
+-- server to; the main menu is neither (connection_manager.lua:245-251), the mission loads the
+-- profile from the backend. The bought item is backend gear (offer.lua:85-93): uuid is its gear id
+-- (store_service.lua:253-262), masterDataInstance.id its master item and slots its slots
+-- (master_items.lua:54-58,126). The player's ids: human_player.lua:76-92.
+local function _start_equip()
+	local equip = { state = "pending" }
+	_equip = equip
+	local item = _purchase.item
+	local slot = item and item.slots and item.slots[1]
+	if not slot then
+		equip.state, equip.reason = "failed", "bought item has no slot"
+		return
+	end
+
+	equip.slot, equip.gear_id, equip.master_id = slot, item.uuid, item.masterDataInstance.id
+	local player = Managers.player:local_player(1)
+	local peer_id, local_player_id = player:peer_id(), player:local_player_id()
+	Managers.data_service.profiles:equip_items_in_slots(player:character_id(), { [slot] = item.uuid }, {})
+		:next(function()
+			local connection = Managers.connection
+			if connection:is_host() then
+				Managers.profile_synchronization:synchronizer_host():profile_changed(peer_id, local_player_id)
+			elseif connection:is_client() then
+				connection:send_rpc_server("rpc_notify_profile_changed", local_player_id)
+			end
+			equip.state = "equipped"
+		end):catch(function(error)
+			equip.state, equip.reason = "failed", _short_reason(error)
+		end)
+end
+
+-- Echoes the equip once it resolved; with equip_bought a bought offer starts it first. True once
+-- nothing is left to wait for.
+local function _equip_done()
+	if not (_plan.equip_bought and _purchase and _purchase.state == "bought") or (_equip and _equip.logged) then
+		return true
+	elseif not _equip then
+		_start_equip()
+		return false
+	elseif _equip.state == "pending" then
+		return false
+	end
+
+	_equip.logged = true
+	if _equip.state == "equipped" then
+		_log(string.format("equipped %s in %s", _equip.master_id, _equip.slot))
+	else
+		_log("equip failed (" .. _equip.reason .. ")")
+	end
+	return true
+end
+
+-- equip_bought: the equipped slot of the local player's profile in the mission. profile.loadout
+-- holds by slot the item of the profile's loadout_item_ids entry (character.inventory, the gear id)
+-- with its master item's fields, name included (profile_utils.lua:83-95,356-379,
+-- master_items.lua:186-208).
+local function _report_mission_loadout()
+	if not (_equip and _equip.state == "equipped") then
+		return
+	end
+
+	local profile = Managers.player:local_player(1):profile()
+	local item = profile.loadout and profile.loadout[_equip.slot]
+	_log(string.format("mission loadout %s=%s%s", _equip.slot, tostring(item and item.name or "none"),
+		item and item.gear_id == _equip.gear_id and "" or " mismatch"))
 end
 
 local function _create_failed(reason)
@@ -650,7 +725,7 @@ local function _drive_menus()
 			_start_purchase()
 			return
 		end
-		if not _purchase_done() then
+		if not _purchase_done() or not _equip_done() then
 			return
 		end
 		if _plan.stop_at == "main_menu" then
@@ -662,6 +737,8 @@ local function _drive_menus()
 			_log("reached the main menu")
 			if _purchase and _purchase.state == "failed" then
 				_quit("failed: purchase failed (" .. _purchase.reason .. ")")
+			elseif _equip and _equip.state == "failed" then
+				_quit("failed: equip failed (" .. _equip.reason .. ")")
 			elseif _selection_write == "failed" then
 				_quit("failed: selection write rejected")
 			else
@@ -1160,16 +1237,19 @@ local function _run_hub()
 		_start_state_report()
 		return
 	elseif _hub_step == "wallet" then
-		-- The main menu's wallet echo and purchase, in the hub.
+		-- The main menu's wallet echo, purchase and equip, in the hub.
 		if not _state_report_done() then
 			return
 		elseif _plan.buy_offer and not _purchase then
 			_start_purchase()
 			return
-		elseif not _purchase_done() then
+		elseif not _purchase_done() or not _equip_done() then
 			return
-		elseif _purchase and _purchase.state == "failed" then
+		end
+		if _purchase and _purchase.state == "failed" then
 			_hub_failure = _hub_failure or ("purchase failed (" .. _purchase.reason .. ")")
+		elseif _equip and _equip.state == "failed" then
+			_hub_failure = _hub_failure or ("equip failed (" .. _equip.reason .. ")")
 		end
 
 		_hub_step = "next_view"
@@ -1346,6 +1426,7 @@ function mod.update(dt)
 	elseif _in_mission() then
 		_mission_start_t = _clock
 		_log("mission started")
+		_report_mission_loadout()
 	else
 		_drive_menus()
 	end
@@ -1424,6 +1505,8 @@ if _plan then
 	if _plan.missions > 1 and not (_plan.stop_at == "hub_mission" and _plan.after_end == "hub"
 		and _plan.mission_end ~= "quit") then
 		_plan_refusal = "missions above 1 need stop_at=hub_mission, after_end=hub and mission_end complete or run_through"
+	elseif _plan.equip_bought and not _plan.buy_offer then
+		_plan_refusal = "equip_bought needs buy_offer"
 	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then
