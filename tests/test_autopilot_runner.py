@@ -7,8 +7,8 @@ from pathlib import Path
 RUNNER = Path(__file__).resolve().parents[1] / "tools" / "autopilot.sh"
 
 
-class CreateOperativeOptionTest(unittest.TestCase):
-    """The runner refuses --create-operative values and combinations the mod cannot run.
+class RunnerOptionTest(unittest.TestCase):
+    """The runner refuses option values and combinations the mod cannot run.
 
     Option checks run before the runner looks at the game, so these never touch an install.
     """
@@ -39,6 +39,13 @@ class CreateOperativeOptionTest(unittest.TestCase):
 
     def test_with_manual(self):
         self.assertIn("--manual writes no plan", self.refused("--manual", "--create-operative", "zealot"))
+
+    def test_after_end_hub_without_mission(self):
+        stderr = self.refused("--stop-at", "hub", "--after-end", "hub")
+        self.assertIn("--after-end hub follows a mission", stderr)
+
+    def test_unknown_after_end(self):
+        self.assertIn("--after-end takes quit, main_menu or hub", self.refused("--after-end", "mourningstar"))
 
 
 if __name__ == "__main__":

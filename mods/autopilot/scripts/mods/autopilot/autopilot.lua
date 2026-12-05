@@ -34,6 +34,9 @@ local HUB_JOURNEY_WAIT_S = 30 -- for the journey data once the player stands in 
 local HUB_VIEW_WAIT_S = 10 -- for a facility view to become active
 local HUB_VIEW_SHOWN_S = 5 -- the credits vendor view stays open this long
 local HUB_FACILITY_SHOWN_S = 3 -- every other unlocked facility view stays open this long
+-- after_end=hub: the main menu may stay open this long on the way back before the run fails; the
+-- game itself (FullSolo's Play press) has to go on to the hub from there.
+local HUB_RETURN_MENU_S = 60
 -- create_operative: the name the creator gets; within every archetype's name_input.max_length (18)
 -- and adamant's companion_name_input.max_length (15) (settings/archetype/archetypes/*_archetype.lua).
 local OPERATIVE_NAME = "Autopilot"
@@ -55,7 +58,7 @@ local PLAN_DEFAULTS = {
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
 	mission_end = { quit = true, complete = true, run_through = true },
-	after_end = { quit = true, main_menu = true },
+	after_end = { quit = true, main_menu = true, hub = true },
 	buy_offer = { credits = true }, -- no default: unset buys nothing
 	-- No default: unset creates nothing. Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22
 	-- names each archetype after its settings file).
@@ -95,7 +98,12 @@ local _objectives = {} -- { objective, system, started_t, pushed_t, finish_sent 
 local _bots_stuck = {}
 local _protected_units = {} -- player and bot units made invulnerable and unkillable
 local _disables = {} -- per disabled player or bot unit: { state, forced, bots_sent }
-local _mission_lost -- a lost run_through with after_end=main_menu fails at the main menu
+local _mission_lost -- a lost run_through with after_end=main_menu|hub fails at the main menu or hub
+-- after_end=main_menu: the main menu was open during the return (it may close again by itself).
+local _main_menu_arrived
+-- after_end=hub: the main menu was seen on the way back, so the autopilot leaves no more.
+local _hub_return_menu_seen
+local _hub_return_reached -- after_end=hub: back in the hub; the state echo runs, then the quit
 local _run_through_t
 local _path_distance
 local _path_total
@@ -1096,7 +1104,7 @@ local function _run_hub()
 	elseif _plan.stop_at == "hub_mission" then
 		_start_mission_from_hub()
 		return
-	elseif _plan.after_end == "quit" then
+	elseif _plan.after_end ~= "main_menu" then
 		_quit("hub checks done")
 		return
 	end
@@ -1116,15 +1124,66 @@ local function _return_to_main_menu()
 		_log("reached the main menu")
 		_quit(_mission_lost and "failed: mission lost" or "returned to main menu")
 		return
+	elseif _view_active("main_menu_view") then
+		_main_menu_arrived = true
+		return
+	elseif _main_menu_arrived then
+		-- The game left the main menu again before it settled (FullSolo continues to its hub from
+		-- there by itself). The return happened; leaving again would only start over.
+		_log("reached the main menu (left again before it settled)")
+		_quit(_mission_lost and "failed: mission lost" or "returned to main menu")
+		return
 	end
 
 	-- Leave only once the end-of-round screen is done; StateGameScore then moves on by itself
 	-- (state_game_score.lua:84-103, mechanism_adventure.lua:348-362).
-	if _in_game_score or _view_active("end_view") or _view_active("main_menu_view") or not _menu_action_due() then
+	if _in_game_score or _view_active("end_view") or not _menu_action_due() then
 		return
 	end
 
 	-- Same call as the system menu's "Exit to main menu" (system_view_content_list.lua:410).
+	_last_menu_action_t = _clock
+	_log("exiting to the main menu")
+	Managers.multiplayer_session:leave("exit_to_main_menu")
+end
+
+-- after_end=hub: back to the hub after the mission. A game that stays in the finished mission
+-- after the end-of-round screen is left to the main menu as with after_end=main_menu; from there
+-- the game itself must go on to the hub (FullSolo presses the main menu's Play button), so once the
+-- main menu was seen the autopilot only waits. The hub counts as reached as with stop_at=hub; there
+-- the wallet and level are echoed before the quit.
+local function _return_to_hub()
+	if _hub_return_reached then
+		if _state_report_done() then
+			_quit(_mission_lost and "failed: mission lost" or "returned to the hub")
+		end
+		return
+	elseif _game_mode_name() == "hub" and _local_player_unit() then
+		_hub_return_reached = true
+		_log("hub reached")
+		_start_state_report()
+		return
+	elseif _view_active("main_menu_view") then
+		if not _hub_return_menu_seen then
+			_hub_return_menu_seen = true
+			_log("reached the main menu; waiting for the hub")
+		end
+		_main_menu_since_t = _main_menu_since_t or _clock
+		if _clock - _main_menu_since_t >= HUB_RETURN_MENU_S then
+			_quit(string.format("failed: main menu open for %d s, hub not reached", HUB_RETURN_MENU_S))
+		end
+		return
+	end
+
+	_main_menu_since_t = nil
+	-- Leave only from the finished mission itself, once the end-of-round screen is done: not while
+	-- the game loads on (no game mode) or once it is on its way from the main menu to the hub.
+	local game_mode_name = _game_mode_name()
+	if _hub_return_menu_seen or game_mode_name == nil or NON_MISSION_GAME_MODES[game_mode_name] or _in_game_score
+		or _view_active("end_view") or not _menu_action_due() then
+		return
+	end
+
 	_last_menu_action_t = _clock
 	_log("exiting to the main menu")
 	Managers.multiplayer_session:leave("exit_to_main_menu")
@@ -1150,6 +1209,8 @@ function mod.update(dt)
 	_clock = _clock + dt
 	if _clock >= _plan.timeout_s then
 		_quit("timeout")
+	elseif _mission_ended and _plan.after_end == "hub" then
+		_return_to_hub()
 	elseif _mission_ended or _hub_phase == "leaving" then
 		_return_to_main_menu()
 	elseif _hub_phase then

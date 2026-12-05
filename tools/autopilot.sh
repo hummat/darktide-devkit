@@ -17,7 +17,9 @@ Usage: tools/autopilot.sh [options]
   --mission-end X        quit: quit the game; complete: win the mission; run_through: teleport the
                          player along the main path until the level flow ends the mission (default quit)
   --after-end X          once the mission or hub checks have ended, quit: quit the game; main_menu: exit
-                         to the main menu, then quit (default quit)
+                         to the main menu, then quit; hub (after a mission only): wait until the game
+                         is back in the hub (FullSolo continues from the main menu by itself), echo
+                         the wallet and level there, then quit (default quit)
   --invulnerable         make the local player invulnerable once the mission has settled
   --select-operative N   select the Nth operative of the main menu list (from 1) before continuing;
                          with --stop-at main_menu, write the selection and quit once it resolved
@@ -106,7 +108,10 @@ fi
 	die "--stop-at takes main_menu, mission, hub or hub_mission"
 [[ "$mission_end" == quit || "$mission_end" == complete || "$mission_end" == run_through ]] ||
 	die "--mission-end takes quit, complete or run_through"
-[[ "$after_end" == quit || "$after_end" == main_menu ]] || die "--after-end takes quit or main_menu"
+[[ "$after_end" == quit || "$after_end" == main_menu || "$after_end" == hub ]] ||
+	die "--after-end takes quit, main_menu or hub"
+[[ "$after_end" != hub || "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
+	die "--after-end hub follows a mission; it needs --stop-at mission or hub_mission"
 [[ -z "$select_operative" || "$select_operative" =~ ^[1-9][0-9]*$ ]] || die "--select-operative takes a number from 1"
 [[ -z "$buy_offer" || "$buy_offer" == credits ]] || die "--buy-offer takes credits"
 if [[ -n "$create_operative" ]]; then

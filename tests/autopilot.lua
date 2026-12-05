@@ -1100,6 +1100,75 @@ run(6)
 check(quits == 1 and has_echo("autopilot: quitting (failed: create_operative needs stop_at main_menu, hub or hub_mission)")
 	and #events == 0 and solo_play_starts == 0, "create_operative with stop_at=mission not refused")
 
+-- A completed mission from the main menu, through the end-of-round screen; the game stays in the
+-- finished mission (its game mode still set) unless the test moves it on.
+local function finish_mission(plan_text)
+	load(plan_text)
+	views.main_menu_view = true
+	run(6)
+	views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
+	run(51)
+	mod.on_game_state_changed("exit", "GameplayStateRun")
+	mod.on_game_state_changed("enter", "StateGameScore")
+	views.end_view = true
+	run(20)
+	mod.on_game_state_changed("exit", "StateGameScore")
+	views.end_view = false
+end
+
+-- after_end=hub, FullSolo's way back: the game stays in the finished mission, so the autopilot
+-- exits to the main menu once; there the game itself presses Play, and the run only waits until
+-- the hub is reached, echoes the wallet and level, and quits.
+finish_mission("duration_s=30\nmission_end=complete\nafter_end=hub\ntimeout_s=2000")
+check(has_echo("after_end=hub"), "after_end=hub not parsed")
+check(completions == 1 and #leaves == 0 and quits == 0, "left or quit during the end-of-round screen")
+run(1)
+check(count(leaves, "exit_to_main_menu") == 1, "finished mission not exited to the main menu")
+views.main_menu_view, game_mode_name, player_unit = true, nil, nil
+run(3)
+check(has_echo("autopilot: reached the main menu; waiting for the hub") and quits == 0, "main menu ended the hub return")
+views.main_menu_view = false
+run(30)
+check(#leaves == 1 and quits == 0, "left again on the way from the main menu to the hub")
+game_mode_name, player_unit, menu_view = "hub", {}, nil
+run(2)
+local hub_back = echo_index("autopilot: hub reached")
+local hub_level = echo_index("autopilot: operative level=12 gear=2")
+check(hub_back and hub_level and hub_back < hub_level
+	and has_echo("autopilot: wallet credits=1000 marks=50 plasteel=7 diamantine=?"), "hub state not echoed")
+check(quits == 1 and has_echo("autopilot: quitting (returned to the hub)"), "did not quit back in the hub")
+
+-- after_end=hub: a main menu that stays open fails the run.
+finish_mission("duration_s=30\nmission_end=complete\nafter_end=hub\ntimeout_s=2000")
+run(1)
+views.main_menu_view, game_mode_name, player_unit = true, nil, nil
+run(60)
+check(quits == 0, "main menu given up before 60 s")
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: main menu open for 60 s, hub not reached)"),
+	"main menu that stayed not a failure")
+
+-- after_end=hub: a game that moves on to the hub by itself is never left.
+finish_mission("duration_s=30\nmission_end=complete\nafter_end=hub\ntimeout_s=2000")
+game_mode_name, player_unit = nil, nil
+run(30)
+game_mode_name, player_unit = "hub", {}
+run(2)
+check(#leaves == 0 and quits == 1 and has_echo("autopilot: quitting (returned to the hub)"),
+	"left a game on its way to the hub, or did not quit there")
+
+-- after_end=main_menu: a main menu the game leaves again before it settles (FullSolo continuing
+-- to its hub) ends the run instead of leaving again.
+finish_mission("duration_s=30\nmission_end=complete\nafter_end=main_menu\ntimeout_s=2000")
+run(1)
+check(count(leaves, "exit_to_main_menu") == 1, "no exit to the main menu")
+views.main_menu_view, game_mode_name, player_unit = true, nil, nil
+run(2)
+views.main_menu_view = false
+run(1)
+check(quits == 1 and #leaves == 1 and has_echo("autopilot: reached the main menu (left again before it settled)")
+	and has_echo("autopilot: quitting (returned to main menu)"), "main menu left before settling not the end of the run")
+
 -- Timeout quits from any state.
 load("timeout_s=50")
 run(49)
