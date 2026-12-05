@@ -50,7 +50,7 @@ local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
-	"equip_bought", "create_operative", "missions",
+	"equip_bought", "craft", "create_operative", "missions",
 }
 -- Keys that take a whole number from 1; select_operative has no default and stays unset.
 local PLAN_COUNTS = { select_operative = true, missions = true }
@@ -76,6 +76,16 @@ local PLAN_CHOICES = {
 }
 -- Wallet currencies in the echo (wallet_settings.lua:5-70; credits and marks in purchase_item).
 local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
+-- craft: Hadron's operations, one per action its crafting UI offers: the modify view's recipes
+-- (crafting_mechanicus_settings.lua:495-500: upgrade_item, upgrade_expertise, replace_perk,
+-- replace_trait) and the barter view's sacrifice (crafting_mechanicus_barter_items_view.lua:1512-1529).
+-- The plan lists them comma-separated, run in that order.
+local CRAFT_OP_NAMES = { upgrade_rarity = true, add_expertise = true, replace_perk = true, replace_blessing = true,
+	sacrifice = true }
+-- The items the modify view lists (crafting_mechanicus_modify_view.lua:36-51).
+local CRAFT_SLOTS = { "slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3" }
+local CRAFT_ITEM_TYPES = { "WEAPON_MELEE", "WEAPON_RANGED", "GADGET" }
+local CRAFTING_RECIPES_PATH = "scripts/settings/item/crafting_mechanicus_settings"
 
 local _raw_plan
 local _plan
@@ -99,6 +109,9 @@ local _state_report
 local _purchase
 -- equip_bought: { state = "pending"|"equipped"|"failed", slot, gear_id, master_id, reason, logged }
 local _equip
+-- craft: { index, item, op = { state = "pending"|"done"|"failed", args, before, after, item, reason },
+-- failure, finished }; index is the plan's current operation, item the bought item as it is now.
+local _craft
 -- mission_end=run_through
 local MainPathQueries
 local PlayerMovement
@@ -145,6 +158,16 @@ end
 
 -- Returns the parsed value, or nil when the text is not valid for the key.
 local function _parse_value(key, text)
+	if key == "craft" then
+		local ops = {}
+		for op in (text .. ","):gmatch("([^,]*),") do
+			if not CRAFT_OP_NAMES[op] then
+				return nil
+			end
+			ops[#ops + 1] = op
+		end
+		return ops
+	end
 	local default = PLAN_DEFAULTS[key]
 	if PLAN_COUNTS[key] then
 		local number = tonumber(text)
@@ -553,10 +576,262 @@ local function _start_equip()
 		end)
 end
 
--- Echoes the equip once it resolved; with equip_bought a bought offer starts it first. True once
+-- craft: one line per item state: master id, rarity, item level, perks and blessings as
+-- id:rarity, and the expertise the item cards show (Items.expertise_level items.lua:685-720; only
+-- items with a base item level have one). The fields are the gear's master item with its overrides
+-- (master_items.lua:164-215).
+local function _item_summary(item)
+	local function entries(list)
+		local parts = {}
+		for i, entry in ipairs(list or {}) do
+			parts[i] = tostring(entry.id) .. ":" .. tostring(entry.rarity)
+		end
+		return #parts > 0 and table.concat(parts, ",") or "none"
+	end
+	local expertise, has_expertise = require("scripts/utilities/items").expertise_level(item, true)
+	return string.format("master=%s rarity=%s level=%s perks=%s blessings=%s%s", tostring(item.name),
+		tostring(item.rarity), tostring(item.itemLevel), entries(item.perks), entries(item.traits),
+		has_expertise and " expertise=" .. expertise or "")
+end
+
+-- An operation the UI would not allow: its reason, and nil for the caller to return.
+local function _refused(op, reason)
+	op.reason = reason
+end
+
+-- A recipe's can_craft reason is a localized text, an empty string or nothing.
+local function _recipe_refusal(reason)
+	return type(reason) == "string" and reason ~= "" and "recipe refuses: " .. reason or "recipe refuses"
+end
+
+-- Each operation does what its view does with the item and the choices the view starts with, then
+-- calls the crafting service as the recipe's craft does (crafting_view.lua:396-401 hands the view's
+-- ingredients to it), with the recipe's own can_craft and get_costs. It returns the service's
+-- promise (results.items[1] is the crafted item, crafting.lua:10-31), or nil after _refused. The
+-- slot index is always the first perk or blessing. Indices are 1-based; crafting.lua subtracts 1.
+local CRAFT_OPS = {}
+
+-- The upgrade view crafts with the item alone (upgrade_item, crafting_mechanicus_settings.lua:66-130):
+-- the gadget or the weapon rarity upgrade.
+function CRAFT_OPS.upgrade_rarity(op, item, recipes)
+	local recipe, ingredients = recipes.upgrade_item, { item = item }
+	local allowed, reason = recipe.can_craft(ingredients)
+	if not allowed then
+		return _refused(op, _recipe_refusal(reason))
+	end
+	local crafting, costs = Managers.data_service.crafting, recipe.get_costs(ingredients)
+	if item.item_type == "GADGET" then
+		return crafting:upgrade_gadget_rarity(item.gear_id, costs)
+	end
+	return crafting:upgrade_weapon_rarity(item.gear_id, costs)
+end
+
+-- The expertise view reads the weapon family's mastery (upgrade_expertise_view.lua:54-60), starts
+-- at the item's expertise with the caps of that mastery and preselects one level more when the
+-- current cap allows it (:110-177). add_weapon_expertise takes the new level in levels, not in
+-- the shown expertise (upgrade_expertise craft, crafting_mechanicus_settings.lua:293-298).
+function CRAFT_OPS.add_expertise(op, item, recipes)
+	local Items, Mastery = require("scripts/utilities/items"), require("scripts/utilities/mastery")
+	return Managers.data_service.mastery:get_mastery_by_pattern(item.parent_pattern):next(function(mastery_data)
+		local multiplier = Items.get_expertise_multiplier()
+		local start = tonumber((Items.expertise_level(item, true)))
+		local max_available = Mastery.get_current_expertise_cap(mastery_data)
+		local max = Mastery.get_max_expertise_cap(mastery_data)
+		max_available = max_available > 0 and max_available or start
+		max = max > 0 and max or start
+		local current = start + multiplier <= max_available and start + multiplier or start
+		if start >= max_available then
+			current = max_available
+		end
+		local recipe, ingredients = recipes.upgrade_expertise, { item = item }
+		local additional_data = { expertise_data = { start = start, current = current, max_available = max_available,
+			max = max } }
+		local allowed, reason = recipe.can_craft(ingredients, additional_data)
+		if not allowed then
+			return _refused(op, _recipe_refusal(reason))
+		end
+		local level = current / multiplier
+		op.args = string.format(" level=%d", level)
+		return Managers.data_service.crafting:add_weapon_expertise(item.gear_id, level,
+			recipe.get_costs(ingredients, additional_data))
+	end)
+end
+
+-- The perk view lists the perks the item's crafting metadata offers per rank and opens on the
+-- highest rank the family's mastery unlocked, or the top rank without mastery data
+-- (view_element_perks_item.lua:250-300, _present :419-446). The first perk of that rank the recipe
+-- allows replaces the first perk (replace_perk_view.lua:330-340 fills the ingredients from it).
+-- replace_perk_in_weapon takes the costs before the tier (crafting_service.lua:141).
+function CRAFT_OPS.replace_perk(op, item, recipes)
+	local crafting, perks_by_rank = Managers.data_service.crafting, nil
+	return crafting:get_item_crafting_metadata(item.name):next(function(data)
+		perks_by_rank = data.perks
+		return Managers.data_service.mastery:get_mastery_by_pattern(item.parent_pattern)
+	end):next(function(mastery_data)
+		local rank = next(mastery_data) and require("scripts/utilities/mastery").get_max_perk_rarity_unlocked_level(mastery_data)
+			or require("scripts/settings/item/rank_settings").max_perk_rank
+		local recipe = recipes.replace_perk
+		local rank_perks = perks_by_rank[rank] and perks_by_rank[rank].perks or {}
+		for _, perk_name in ipairs(rank_perks) do
+			local ingredients = { item = item, existing_perk_index = 1, perk_ids = { perk_name },
+				perk_master_ids = { perk_name }, tiers = { rank } }
+			local context = { perk_items = { { name = perk_name, rarity = rank } }, max_rank = rank }
+			if recipe.can_craft(ingredients, context) then
+				op.args = string.format(" perk 1=%s rank=%d", perk_name, rank)
+				return crafting:replace_perk_in_weapon(item.gear_id, 1, perk_name, recipe.get_costs(ingredients), rank)
+			end
+		end
+		return _refused(op, string.format("no allowed rank %d perk of %d", rank, #rank_perks))
+	end)
+end
+
+-- The blessing view lists the family's trait sticker book (replace_trait_view.lua:55-58) by rank,
+-- opening on rank 1 (view_element_trait_inventory.lua:299-304,444-486); a blessing is unlocked
+-- when its rank's status is "seen" (crafting.lua:62-89; the recipe refuses unseen ones). The first
+-- unlocked blessing the recipe allows, by rank from 1 and by name, replaces the first blessing. The
+-- service's sticker book call fills the cache the view reads (crafting_service.lua:184-200).
+function CRAFT_OPS.replace_blessing(op, item, recipes)
+	local trait_category = require("scripts/utilities/items").trait_category(item)
+	if not trait_category then
+		return _refused(op, "item has no blessing family")
+	end
+	local crafting = Managers.data_service.crafting
+	return crafting:trait_sticker_book(trait_category):next(function(sticker_book)
+		local names = {}
+		for name in pairs(sticker_book or {}) do
+			names[#names + 1] = name
+		end
+		table.sort(names)
+		local recipe = recipes.replace_trait
+		for rank = 1, require("scripts/settings/item/rank_settings").max_trait_rank do
+			for _, name in ipairs(names) do
+				local ingredients = { item = item, existing_trait_index = 1, trait_ids = { name },
+					trait_master_ids = { name }, tiers = { rank } }
+				if sticker_book[name][rank] == "seen"
+					and recipe.can_craft(ingredients, { trait_items = { { name = name, rarity = rank } } }) then
+					op.args = string.format(" blessing 1=%s rank=%d", name, rank)
+					return crafting:replace_trait_in_weapon(item.gear_id, 1, name, rank, recipe.get_costs(ingredients))
+				end
+			end
+		end
+		return _refused(op, string.format("no allowed unlocked blessing of %s", trait_category))
+	end)
+end
+
+-- The barter view lists the weapons it can sacrifice (crafting_mechanicus_barter_items_view.lua:364-390:
+-- craftable, with a family, the sacrifice settings' minimum rarity and expertise, not equipped) and
+-- feeds the selection into the chosen family's mastery (:1512-1529). extract_weapon_mastery turns
+-- the family into its track id from the mastery tracks, which get_mastery_by_pattern loads first
+-- (mastery_service.lua:320-336,419-430,655-657), and swallows a rejected batch (crafting_service.lua:315-345),
+-- so only the returned gear ids tell the sacrifice happened. The view then claims new mastery levels
+-- (:1571); the autopilot does not.
+function CRAFT_OPS.sacrifice(op, item)
+	local settings = Managers.data_service.crafting:get_sacrifice_mastery_costs() or {}
+	local expertise_text, has_expertise = require("scripts/utilities/items").expertise_level(item, true)
+	local min_rarity = settings.minimumRarity and settings.minimumRarity + 1 or 0
+	if item.no_crafting or not item.parent_pattern or not item.rarity or min_rarity > item.rarity or not has_expertise
+		or (tonumber(expertise_text) or 0) < (settings.minimumExpertiseLevel or 0) then
+		return _refused(op, "not on the sacrifice list")
+	end
+	local pattern, mastery, xp_before = item.parent_pattern, Managers.data_service.mastery, nil
+	op.args = " track=" .. pattern
+	return mastery:get_mastery_by_pattern(pattern):next(function(mastery_data)
+		xp_before = mastery_data.current_xp
+		return Managers.data_service.crafting:extract_weapon_mastery(pattern, { item.gear_id })
+	end):next(function(result)
+		for _, gear_id in ipairs(result.gear_ids) do
+			if gear_id == item.gear_id then
+				op.amount = result.amount
+				return mastery:get_mastery_by_pattern(pattern)
+			end
+		end
+		return _refused(op, "item not sacrificed")
+	end):next(function(mastery_data)
+		if not op.reason then
+			op.after = string.format("mastery_xp=%s->%s amount=%s", tostring(xp_before),
+				tostring(mastery_data.current_xp), tostring(op.amount))
+		end
+	end)
+end
+
+local function _start_craft_op(name, item)
+	local op = { state = "pending", args = "", before = _item_summary(item) }
+	local promise = CRAFT_OPS[name](op, item, require(CRAFTING_RECIPES_PATH).recipes)
+	if not promise then
+		op.state = "failed"
+		return op
+	end
+	promise:next(function(results)
+		local new_item = results and results.items and results.items[1]
+		if op.reason then
+			op.state = "failed"
+		elseif not (op.after or new_item) then
+			op.state, op.reason = "failed", "no item in the result"
+		else
+			op.after = op.after or _item_summary(new_item)
+			op.state, op.item = "done", new_item
+		end
+	end):catch(function(error)
+		op.state, op.reason = "failed", _short_reason(error)
+	end)
+	return op
+end
+
+-- craft: the bought item as the modify view lists it, an item instance by gear id from
+-- GearService.fetch_inventory with the view's filters (crafting_mechanicus_modify_view.lua:36-51,
+-- gear_service.lua:250-306; it answers a failed read with nothing). The purchase's uuid is that
+-- gear id (store_service.lua:253-262).
+local function _start_craft()
+	local craft = { index = 1 }
+	_craft = craft
+	local gear_id = _purchase.item and _purchase.item.uuid
+	Managers.data_service.gear:fetch_inventory(Managers.player:local_player(1):character_id(), CRAFT_SLOTS,
+		CRAFT_ITEM_TYPES):next(function(items)
+		craft.item = items and gear_id and items[gear_id]
+		if not craft.item then
+			craft.op = { state = "failed", reason = "bought item not in the crafting inventory" }
+		end
+	end)
+end
+
+-- Runs the plan's operations on the bought item one at a time, each on the item the previous one
+-- returned, and echoes each once it resolved; the first failure ends the crafting. True once
 -- nothing is left to wait for.
+local function _craft_done()
+	if not (_plan.craft and _purchase and _purchase.state == "bought") or (_craft and _craft.finished) then
+		return true
+	elseif not _craft then
+		_start_craft()
+		return false
+	end
+
+	local craft = _craft
+	local name, op = _plan.craft[craft.index], craft.op
+	if not op then
+		if craft.item then
+			craft.op = _start_craft_op(name, craft.item)
+		end
+		return false
+	elseif op.state == "pending" then
+		return false
+	elseif op.state == "failed" then
+		craft.finished, craft.failure = true, string.format("craft %s failed (%s)", name, op.reason)
+		_log(craft.failure)
+		return true
+	end
+
+	_log(string.format("craft %s%s: %s -> %s", name, op.args, op.before, op.after))
+	craft.item, craft.op, craft.index = op.item, nil, craft.index + 1
+	craft.finished = _plan.craft[craft.index] == nil
+	return craft.finished
+end
+
+-- Echoes the equip once it resolved; with equip_bought a bought offer starts it first, after the
+-- crafting, so the mission spawns the crafted item; a failed crafting skips it. True once nothing
+-- is left to wait for.
 local function _equip_done()
-	if not (_plan.equip_bought and _purchase and _purchase.state == "bought") or (_equip and _equip.logged) then
+	if not (_plan.equip_bought and _purchase and _purchase.state == "bought") or (_craft and _craft.failure)
+		or (_equip and _equip.logged) then
 		return true
 	elseif not _equip then
 		_start_equip()
@@ -1237,17 +1512,20 @@ local function _run_hub()
 		_start_state_report()
 		return
 	elseif _hub_step == "wallet" then
-		-- The main menu's wallet echo, purchase and equip, in the hub.
+		-- The main menu's wallet echo, purchase and equip, in the hub; the crafting runs between
+		-- the purchase and the equip.
 		if not _state_report_done() then
 			return
 		elseif _plan.buy_offer and not _purchase then
 			_start_purchase()
 			return
-		elseif not _purchase_done() or not _equip_done() then
+		elseif not _purchase_done() or not _craft_done() or not _equip_done() then
 			return
 		end
 		if _purchase and _purchase.state == "failed" then
 			_hub_failure = _hub_failure or ("purchase failed (" .. _purchase.reason .. ")")
+		elseif _craft and _craft.failure then
+			_hub_failure = _hub_failure or _craft.failure
 		elseif _equip and _equip.state == "failed" then
 			_hub_failure = _hub_failure or ("equip failed (" .. _equip.reason .. ")")
 		end
@@ -1495,11 +1773,17 @@ _raw_plan, _plan = _read_plan()
 if _plan then
 	local parts = {}
 	for _, key in ipairs(PLAN_KEYS) do
-		if _plan[key] ~= nil then
-			parts[#parts + 1] = key .. "=" .. tostring(_plan[key])
+		local value = _plan[key]
+		if value ~= nil then
+			parts[#parts + 1] = key .. "=" .. (type(value) == "table" and table.concat(value, ",") or tostring(value))
 		end
 	end
 	_log("plan loaded (" .. table.concat(parts, ", ") .. ")")
+	local craft = _plan.craft or {}
+	local sacrifice_at
+	for i, op in ipairs(craft) do
+		sacrifice_at = sacrifice_at or op == "sacrifice" and i or nil
+	end
 	-- Only hub_mission starts missions from the hub, only after_end=hub comes back there, and
 	-- mission_end=quit quits the game inside the first mission.
 	if _plan.missions > 1 and not (_plan.stop_at == "hub_mission" and _plan.after_end == "hub"
@@ -1507,6 +1791,18 @@ if _plan then
 		_plan_refusal = "missions above 1 need stop_at=hub_mission, after_end=hub and mission_end complete or run_through"
 	elseif _plan.equip_bought and not _plan.buy_offer then
 		_plan_refusal = "equip_bought needs buy_offer"
+	elseif _raw_plan.craft and not _plan.craft then
+		_plan_refusal = "invalid craft '" .. _raw_plan.craft .. "'"
+	elseif _plan.craft and not _plan.buy_offer then
+		_plan_refusal = "craft needs buy_offer"
+	-- Hadron is a hub facility; the crafting runs in the hub's purchase step.
+	elseif _plan.craft and not HUB_STOPS[_plan.stop_at] then
+		_plan_refusal = "craft needs stop_at=hub or hub_mission"
+	-- A sacrifice destroys the item, so nothing can craft or equip it afterwards.
+	elseif sacrifice_at and sacrifice_at < #craft then
+		_plan_refusal = "craft sacrifice must be the last operation"
+	elseif sacrifice_at and _plan.equip_bought then
+		_plan_refusal = "craft sacrifice destroys the item equip_bought equips"
 	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then

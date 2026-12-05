@@ -31,6 +31,12 @@ Usage: tools/autopilot.sh [options]
   --equip-bought         after --buy-offer bought, equip the first bought item in its first slot
                          through the game's profiles service; the mission start logs that slot of
                          the operative's loadout. Needs --buy-offer
+  --craft OP[,OP...]     after --buy-offer bought in the hub, run Hadron's crafting operations on the
+                         bought item in this order, through the game's crafting service with the
+                         choices its views start with: upgrade_rarity, add_expertise (one level),
+                         replace_perk (first perk), replace_blessing (first blessing), sacrifice (into
+                         the weapon family's mastery; last, not with --equip-bought). Runs before
+                         --equip-bought. Needs --buy-offer and --stop-at hub or hub_mission
   --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
                          zealot, psyker, ogryn, adamant, broker, cryptic) through the game's creator,
                          named Autopilot, prologue skipped; the game then selects it and goes to the
@@ -79,6 +85,7 @@ invulnerable=false
 select_operative=""
 buy_offer=""
 equip_bought=false
+craft=""
 create_operative=""
 missions=1
 extra_keys=()
@@ -97,7 +104,7 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --equip-bought | --create-operative | --missions | --set) plan_options+=("$1") ;;&
+		--buy-offer | --equip-bought | --craft | --create-operative | --missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -107,6 +114,7 @@ while [[ $# -gt 0 ]]; do
 	--select-operative) select_operative="$2"; shift 2 ;;
 	--buy-offer) buy_offer="$2"; shift 2 ;;
 	--equip-bought) equip_bought=true; shift ;;
+	--craft) craft="$2"; shift 2 ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
 	--missions) missions="$2"; shift 2 ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
@@ -141,6 +149,18 @@ fi
 [[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury ]] ||
 	die "--buy-offer takes credits or armoury"
 [[ "$equip_bought" == false || -n "$buy_offer" ]] || die "--equip-bought needs --buy-offer"
+if [[ -n "$craft" ]]; then
+	craft_op='(upgrade_rarity|add_expertise|replace_perk|replace_blessing|sacrifice)'
+	[[ "$craft" =~ ^$craft_op(,$craft_op)*$ ]] ||
+		die "--craft takes a comma-separated list of upgrade_rarity, add_expertise, replace_perk, replace_blessing, sacrifice"
+	[[ -n "$buy_offer" ]] || die "--craft needs --buy-offer"
+	# Hadron is a hub facility; the crafting runs in the hub's purchase step.
+	[[ "$stop_at" == hub || "$stop_at" == hub_mission ]] || die "--craft needs --stop-at hub or hub_mission"
+	# A sacrifice destroys the item.
+	[[ ",$craft," != *,sacrifice,?* ]] || die "--craft sacrifice must be the last operation"
+	[[ ",$craft," != *,sacrifice,* || "$equip_bought" == false ]] ||
+		die "--craft sacrifice destroys the item --equip-bought equips"
+fi
 if [[ -n "$create_operative" ]]; then
 	[[ "$create_operative" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)$ ]] ||
 		die "--create-operative takes veteran, zealot, psyker, ogryn, adamant, broker or cryptic"
@@ -282,6 +302,7 @@ else
 		[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
 		printf 'equip_bought=%s\n' "$equip_bought"
+		[[ -z "$craft" ]] || printf 'craft=%s\n' "$craft"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
 		printf 'missions=%s\n' "$missions"
 		for entry in "${extra_keys[@]}"; do

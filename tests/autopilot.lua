@@ -38,7 +38,19 @@
 -- ProfileSynchronizerHost.profile_changed profile_synchronizer_host.lua:263, bought items as backend
 -- gear (uuid, masterDataInstance.id, slots: offer.lua:85-93, store_service.lua:253-262,
 -- master_items.lua:54-58), profile.loadout items' name/gear_id (profile_utils.lua:356-379,
--- master_items.lua:186-208)
+-- master_items.lua:186-208), and for craft: GearService.fetch_inventory gear_service.lua:250 (item
+-- instances by gear id), CraftingService.upgrade_weapon_rarity/upgrade_gadget_rarity/
+-- replace_trait_in_weapon/replace_perk_in_weapon/trait_sticker_book/get_item_crafting_metadata/
+-- add_weapon_expertise/extract_weapon_mastery/get_sacrifice_mastery_costs
+-- crafting_service.lua:53,75,119,141,192,262,270,288,351 (results.items[1] the crafted item,
+-- crafting.lua:10-31; extract_weapon_mastery's { amount, gear_ids } :315-345; the sticker book's
+-- status per rank crafting.lua:62-89), MasteryService.get_mastery_by_pattern mastery_service.lua:419
+-- (current_xp :61-68), Items.get_expertise_multiplier/expertise_level/trait_category
+-- items.lua:14,37,685,1726, Mastery.get_max_perk_rarity_unlocked_level/get_current_expertise_cap/
+-- get_max_expertise_cap mastery.lua:211,332,364, RankSettings.max_trait_rank/max_perk_rank
+-- rank_settings.lua:84-85, the crafting_mechanicus_settings recipes' can_craft/get_costs
+-- crafting_mechanicus_settings.lua:100,111,233,278,332,348,433,450, item instance fields
+-- name/rarity/itemLevel/perks/traits/item_type/parent_pattern/gear_id (master_items.lua:164-215)
 -- and DMF (DMFMod.hook_safe/hook/hook_require dmf hooks.lua:430,438,455).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
@@ -61,6 +73,9 @@ local pickup_system, picked_by, journey_ready, blocked, block_queries, opened, c
 local class_view, appearance_view, event_args
 -- equip_bought: the profile's loadout, equip calls, the equip's promise, host or not, profile syncs
 local equipping
+-- craft: the crafting inventory, the item each operation returns, service calls, recipe checks
+-- and refusals, rejected methods, masteries by family, perk metadata, sticker books
+local forge
 
 -- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
 -- upload's promise would (character_create.lua:1448-1463).
@@ -363,6 +378,50 @@ package.preload["scripts/settings/weapon_unlock/weapon_unlock_settings"] = funct
 	veteran[1], veteran[3], veteran[4], veteran[20] = { "w1" }, { "w3" }, { "w4" }, { "w20" }
 	return { veteran = veteran }
 end
+package.preload["scripts/utilities/items"] = function()
+	return {
+		get_expertise_multiplier = function() return 10 end,
+		expertise_level = function(item) return tostring(item.expertise or 0), item.expertise ~= nil end,
+		trait_category = function(item) return item.trait_category end,
+	}
+end
+package.preload["scripts/utilities/mastery"] = function()
+	return {
+		get_max_perk_rarity_unlocked_level = function(mastery_data) return mastery_data.perk_rank end,
+		get_current_expertise_cap = function(mastery_data) return mastery_data.expertise_cap end,
+		get_max_expertise_cap = function(mastery_data) return mastery_data.max_expertise_cap end,
+	}
+end
+package.preload["scripts/settings/item/rank_settings"] = function()
+	return { max_trait_rank = 4, max_perk_rank = 4 }
+end
+-- Recipes whose can_craft refuses the candidates the test lists in forge.refuse (by perk or
+-- blessing name, or "item") and whose costs name the recipe.
+package.preload["scripts/settings/item/crafting_mechanicus_settings"] = function()
+	local recipes = {}
+	for _, name in ipairs({ "upgrade_item", "upgrade_expertise", "replace_perk", "replace_trait" }) do
+		recipes[name] = {
+			can_craft = function(ingredients, context)
+				forge.checks[#forge.checks + 1] = { recipe = name, ingredients = ingredients, context = context }
+				local candidate = context and (context.perk_items and context.perk_items[1]
+					or context.trait_items and context.trait_items[1])
+				local refusal = forge.refuse[candidate and candidate.name or "item"]
+				return not refusal, refusal
+			end,
+			get_costs = function() return { name .. "-costs" } end,
+		}
+	end
+	return { recipes = recipes }
+end
+-- A crafting operation: records its arguments and answers with the next crafted item, or rejects
+-- when the test lists it in forge.reject.
+local function crafting_operation(method)
+	return function(_, ...)
+		forge.calls[#forge.calls + 1] = { method, ... }
+		if forge.reject[method] then return settled(false, forge.reject[method]) end
+		return settled(true, { items = { table.remove(forge.results, 1) } })
+	end
+end
 Managers = {
 	time = {
 		delta_time = function(_, timer) return timer == "gameplay" and 1 or nil end,
@@ -446,7 +505,42 @@ Managers = {
 				return settled(true, { items = { {} } })
 			end,
 		},
-		gear = { fetch_gear = function() return settled(true, { g1 = {}, g2 = {} }) end },
+		gear = {
+			fetch_gear = function() return settled(true, { g1 = {}, g2 = {} }) end,
+			fetch_inventory = function(_, character_id, slots, item_types)
+				forge.calls[#forge.calls + 1] = { "fetch_inventory", character_id, slots, item_types }
+				return settled(true, forge.inventory)
+			end,
+		},
+		crafting = {
+			upgrade_weapon_rarity = crafting_operation("upgrade_weapon_rarity"),
+			upgrade_gadget_rarity = crafting_operation("upgrade_gadget_rarity"),
+			add_weapon_expertise = crafting_operation("add_weapon_expertise"),
+			replace_perk_in_weapon = crafting_operation("replace_perk_in_weapon"),
+			replace_trait_in_weapon = crafting_operation("replace_trait_in_weapon"),
+			get_item_crafting_metadata = function(_, master_id)
+				forge.calls[#forge.calls + 1] = { "get_item_crafting_metadata", master_id }
+				return settled(true, { perks = forge.perks[master_id] })
+			end,
+			trait_sticker_book = function(_, trait_category)
+				forge.calls[#forge.calls + 1] = { "trait_sticker_book", trait_category }
+				return settled(true, forge.sticker_books[trait_category])
+			end,
+			get_sacrifice_mastery_costs = function() return { minimumRarity = 1, minimumExpertiseLevel = 10 } end,
+			-- Like the service, a rejected extraction answers with no gear ids.
+			extract_weapon_mastery = function(_, pattern, gear_ids)
+				forge.calls[#forge.calls + 1] = { "extract_weapon_mastery", pattern, gear_ids }
+				if forge.reject.extract_weapon_mastery then return settled(true, { amount = 0, gear_ids = {} }) end
+				forge.masteries[pattern].current_xp = forge.masteries[pattern].current_xp + 150
+				return settled(true, { amount = 150, gear_ids = gear_ids })
+			end,
+		},
+		mastery = { get_mastery_by_pattern = function(_, pattern)
+			forge.calls[#forge.calls + 1] = { "get_mastery_by_pattern", pattern }
+			local mastery_data = forge.masteries[pattern] or {}
+			return settled(true, { current_xp = mastery_data.current_xp, perk_rank = mastery_data.perk_rank,
+				expertise_cap = mastery_data.expertise_cap, max_expertise_cap = mastery_data.max_expertise_cap })
+		end },
 		profiles = { equip_items_in_slots = function(_, character_id, gear_ids, names)
 			equipping.calls[#equipping.calls + 1] = { character_id = character_id, gear_ids = gear_ids, names = names }
 			return equipping.promise or settled(true, {})
@@ -489,6 +583,8 @@ local function load(plan_text)
 	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
 	offers, armoury_offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, {}, nil
 	equipping = { loadout = {}, calls = {}, host = false, synced = {} }
+	forge = { inventory = {}, results = {}, calls = {}, checks = {}, refuse = {}, reject = {}, masteries = {}, perks = {},
+		sticker_books = {} }
 	pickup_system, picked_by = new_pickup_system({}), {}
 	journey_ready, blocked, block_queries, opened, closed, vendor_activates = false, {}, {}, {}, {}, true
 	objective_system = new_objective_system()
@@ -1216,6 +1312,161 @@ views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
 run(30)
 check(has_echo("autopilot: equip failed (403)") and #opened == 2 and quits == 1
 	and has_echo("autopilot: quitting (failed: equip failed (403))"), "rejected hub equip not a failure")
+
+-- craft: the bought weapon as the crafting inventory lists it, and its states after each operation.
+local function crafted(rarity, level, expertise, perk, blessing)
+	return { name = "content/items/weapons/w3", gear_id = "gear-1", item_type = "WEAPON_MELEE", rarity = rarity,
+		itemLevel = level, expertise = expertise, parent_pattern = "w3_p1", trait_category = "bespoke_w3",
+		perks = { perk }, traits = { blessing } }
+end
+local perk_a, perk_b = { id = "perk_a", rarity = 1 }, { id = "perk_b", rarity = 2 }
+local bless_a, bless_z = { id = "bless_a", rarity = 1 }, { id = "bless_z", rarity = 1 }
+
+-- A call as text: method and arguments, tables as their array parts in braces.
+local function describe(value)
+	if type(value) ~= "table" then return tostring(value) end
+	local parts = {}
+	for i, entry in ipairs(value) do parts[i] = describe(entry) end
+	return "{" .. table.concat(parts, " ") .. "}"
+end
+local function forge_calls()
+	local calls = {}
+	for i, call in ipairs(forge.calls) do calls[i] = describe(call) end
+	return table.concat(calls, "\n")
+end
+
+-- Runs a hub visit (only the vendor unlocked) whose purchase buys bought_item.
+local function run_hub_purchase()
+	purchase_promise = settled(true, { items = { bought_item } })
+	journey_ready = true
+	blocked = { omnissiah = "loc_narrative_unknown_lock_reason", requisitorium = "loc_narrative_unknown_lock_reason",
+		commissary = "loc_narrative_unknown_lock_reason" }
+	views.main_menu_view = true
+	run(6)
+	views.main_menu_view, game_mode_name, player_unit, menu_view = false, "hub", {}, nil
+	run(40)
+end
+
+-- craft in the hub: after the purchase and its wallet echo, the operations run in the plan's
+-- order on the bought item as the crafting inventory lists it, each on the item the one before
+-- returned, with the choices their views start with; then the equip.
+load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,add_expertise,replace_perk,replace_blessing\n"
+	.. "equip_bought=true\ntimeout_s=1000")
+check(has_echo("buy_offer=credits, equip_bought=true, craft=upgrade_rarity,add_expertise,replace_perk,replace_blessing, "
+	.. "missions=1)"), "craft not parsed")
+forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a), ["gear-2"] = { name = "other" } }
+forge.results = { crafted(2, 320, 20, perk_a, bless_a), crafted(2, 330, 30, perk_a, bless_a),
+	crafted(2, 335, 30, perk_b, bless_a), crafted(2, 335, 30, perk_b, bless_z) }
+forge.masteries.w3_p1 = { current_xp = 100, perk_rank = 2, expertise_cap = 40, max_expertise_cap = 60 }
+-- Rank 2 is the unlocked one; its first perk is wasteful, the second one goes in.
+forge.perks["content/items/weapons/w3"] = { { perks = { "perk_r1" } }, { perks = { "perk_a", "perk_b" } } }
+-- Rank 1 by name: bless_a is unseen, bless_c wasteful, bless_m invalid, bless_z goes in.
+forge.sticker_books.bespoke_w3 = { bless_z = { "seen", "seen" }, bless_a = { "unseen", "seen" },
+	bless_m = { "invalid", "seen" }, bless_c = { "seen", "seen" } }
+forge.refuse = { perk_a = "loc_wasteful", bless_c = "loc_wasteful" }
+run_hub_purchase()
+check(forge_calls() == table.concat({
+	"{fetch_inventory char-1 {slot_primary slot_secondary slot_attachment_1 slot_attachment_2 slot_attachment_3} "
+		.. "{WEAPON_MELEE WEAPON_RANGED GADGET}}",
+	"{upgrade_weapon_rarity gear-1 {upgrade_item-costs}}",
+	"{get_mastery_by_pattern w3_p1}",
+	"{add_weapon_expertise gear-1 3 {upgrade_expertise-costs}}",
+	"{get_item_crafting_metadata content/items/weapons/w3}",
+	"{get_mastery_by_pattern w3_p1}",
+	"{replace_perk_in_weapon gear-1 1 perk_b {replace_perk-costs} 2}",
+	"{trait_sticker_book bespoke_w3}",
+	"{replace_trait_in_weapon gear-1 1 bless_z 1 {replace_trait-costs}}",
+}, "\n"), "crafting service not called as the views do:\n" .. forge_calls())
+local expertise_check = forge.checks[2]
+local expertise_data = expertise_check and expertise_check.context.expertise_data
+check(expertise_check.recipe == "upgrade_expertise" and expertise_data.start == 20 and expertise_data.current == 30
+	and expertise_data.max_available == 40 and expertise_data.max == 60, "expertise not one level up within the cap")
+local summary = "master=content/items/weapons/w3 rarity=%d level=%d perks=%s blessings=%s expertise=%d"
+local crafted_lines = {
+	"autopilot: craft upgrade_rarity: " .. summary:format(1, 300, "perk_a:1", "bless_a:1", 10) .. " -> "
+		.. summary:format(2, 320, "perk_a:1", "bless_a:1", 20),
+	"autopilot: craft add_expertise level=3: " .. summary:format(2, 320, "perk_a:1", "bless_a:1", 20) .. " -> "
+		.. summary:format(2, 330, "perk_a:1", "bless_a:1", 30),
+	"autopilot: craft replace_perk perk 1=perk_b rank=2: " .. summary:format(2, 330, "perk_a:1", "bless_a:1", 30)
+		.. " -> " .. summary:format(2, 335, "perk_b:2", "bless_a:1", 30),
+	"autopilot: craft replace_blessing blessing 1=bless_z rank=1: "
+		.. summary:format(2, 335, "perk_b:2", "bless_a:1", 30) .. " -> " .. summary:format(2, 335, "perk_b:2", "bless_z:1", 30),
+}
+local previous = echo_index("autopilot: bought offer 1 of 1 price=300 credits; items=1")
+for _, line in ipairs(crafted_lines) do
+	local index = echo_index(line)
+	check(index and previous and index > previous, "craft line missing or out of order: " .. line)
+	previous = index
+end
+local craft_equipped = echo_index("autopilot: equipped content/items/weapons/w3 in slot_primary")
+check(craft_equipped and previous and craft_equipped > previous, "equip not after the crafting")
+check(quits == 1 and has_echo("autopilot: quitting (hub checks done)"), "crafting hub run did not pass")
+
+-- sacrifice feeds the item into its family's mastery track and logs the track's XP around it.
+load("stop_at=hub\nbuy_offer=credits\ncraft=sacrifice\ntimeout_s=1000")
+forge.inventory = { ["gear-1"] = crafted(2, 300, 10, perk_a, bless_a) }
+forge.masteries.w3_p1 = { current_xp = 100 }
+run_hub_purchase()
+check(forge_calls():match("\n(.*)$") == table.concat({ "{get_mastery_by_pattern w3_p1}",
+	"{extract_weapon_mastery w3_p1 {gear-1}}", "{get_mastery_by_pattern w3_p1}" }, "\n"),
+	"item not sacrificed into its family:\n" .. forge_calls())
+check(has_echo("autopilot: craft sacrifice track=w3_p1: " .. summary:format(2, 300, "perk_a:1", "bless_a:1", 10)
+	.. " -> mastery_xp=100->250 amount=150") and quits == 1 and has_echo("autopilot: quitting (hub checks done)"),
+	"sacrifice not reported")
+
+-- The service swallows a rejected extraction; without the item's gear id back it is a failure.
+load("stop_at=hub\nbuy_offer=credits\ncraft=sacrifice\ntimeout_s=1000")
+forge.inventory = { ["gear-1"] = crafted(2, 300, 10, perk_a, bless_a) }
+forge.masteries.w3_p1, forge.reject.extract_weapon_mastery = { current_xp = 100 }, true
+run_hub_purchase()
+check(has_echo("autopilot: craft sacrifice failed (item not sacrificed)")
+	and has_echo("autopilot: quitting (failed: craft sacrifice failed (item not sacrificed))"), "lost sacrifice not a failure")
+
+-- A rejected operation ends the crafting: later operations and the equip do not run, the hub
+-- checks go on and the run fails with it.
+load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,replace_perk\nequip_bought=true\ntimeout_s=1000")
+forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a) }
+forge.reject.upgrade_weapon_rarity = { code = 500 }
+run_hub_purchase()
+check(has_echo("autopilot: craft upgrade_rarity failed (500)") and not forge_calls():find("get_item_crafting_metadata")
+	and #equipping.calls == 0 and #opened == 2 and has_echo("autopilot: quitting (failed: craft upgrade_rarity failed (500))"),
+	"rejected craft not a failure, or the crafting and equip went on")
+
+-- A gadget gets the gadget upgrade; a recipe refusal never reaches the service; an item missing
+-- from the crafting inventory fails the first operation.
+load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity\ntimeout_s=1000")
+forge.inventory = { ["gear-1"] = { name = "content/items/gadgets/g1", gear_id = "gear-1", item_type = "GADGET", rarity = 1 } }
+forge.results = { { name = "content/items/gadgets/g1", gear_id = "gear-1", item_type = "GADGET", rarity = 2 } }
+run_hub_purchase()
+check(forge.calls[2] and describe(forge.calls[2]) == "{upgrade_gadget_rarity gear-1 {upgrade_item-costs}}"
+	and has_echo("autopilot: craft upgrade_rarity: master=content/items/gadgets/g1 rarity=1 level=nil perks=none "
+		.. "blessings=none -> master=content/items/gadgets/g1 rarity=2 level=nil perks=none blessings=none"),
+	"gadget not upgraded as a gadget")
+load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity\ntimeout_s=1000")
+forge.inventory = { ["gear-1"] = crafted(5, 380, 10, perk_a, bless_a) }
+forge.refuse.item = "loc_crafting_error_no_consecrate"
+run_hub_purchase()
+check(#forge.calls == 1 and has_echo("autopilot: quitting (failed: craft upgrade_rarity failed (recipe refuses: "
+	.. "loc_crafting_error_no_consecrate))"), "recipe refusal not a failure, or the service was called")
+load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity\ntimeout_s=1000")
+run_hub_purchase()
+check(has_echo("autopilot: quitting (failed: craft upgrade_rarity failed (bought item not in the crafting inventory))"),
+	"bought item missing from the crafting inventory not a failure")
+
+-- Plans the crafting cannot run are refused before anything runs.
+for plan, refusal in pairs({
+	["craft=upgrade_rarity\nstop_at=hub"] = "craft needs buy_offer",
+	["craft=upgrade_rarity\nbuy_offer=credits"] = "craft needs stop_at=hub or hub_mission",
+	["craft=sacrifice,upgrade_rarity\nbuy_offer=credits\nstop_at=hub"] = "craft sacrifice must be the last operation",
+	["craft=sacrifice\nbuy_offer=credits\nstop_at=hub\nequip_bought=true"] = "craft sacrifice destroys the item equip_bought equips",
+	["craft=reroll_perk\nbuy_offer=credits\nstop_at=hub"] = "invalid craft 'reroll_perk'",
+}) do
+	load(plan .. "\ntimeout_s=1000")
+	views.main_menu_view = true
+	run(1)
+	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")") and #purchases == 0,
+		"craft plan not refused: " .. refusal)
+end
 
 -- create_operative with stop_at=hub: after the main menu's state echo the creator opens like the
 -- create button; the archetype is set at the class selection, the name once the appearance view

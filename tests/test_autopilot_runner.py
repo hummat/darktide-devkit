@@ -60,6 +60,25 @@ class RunnerOptionTest(unittest.TestCase):
     def test_missions_not_a_count(self):
         self.assertIn("--missions takes a number from 1", self.refused("--missions", "0"))
 
+    def test_unknown_craft_op(self):
+        stderr = self.refused("--stop-at", "hub", "--buy-offer", "credits", "--craft", "upgrade_rarity,reroll_perk")
+        self.assertIn("--craft takes a comma-separated list", stderr)
+
+    def test_craft_without_buy_offer(self):
+        self.assertIn("--craft needs --buy-offer", self.refused("--stop-at", "hub", "--craft", "upgrade_rarity"))
+
+    def test_craft_outside_the_hub(self):
+        stderr = self.refused("--buy-offer", "credits", "--craft", "upgrade_rarity")
+        self.assertIn("--craft needs --stop-at hub or hub_mission", stderr)
+
+    def test_craft_after_sacrifice(self):
+        stderr = self.refused("--stop-at", "hub", "--buy-offer", "credits", "--craft", "sacrifice,upgrade_rarity")
+        self.assertIn("--craft sacrifice must be the last operation", stderr)
+
+    def test_sacrifice_with_equip_bought(self):
+        stderr = self.refused("--stop-at", "hub", "--buy-offer", "credits", "--equip-bought", "--craft", "sacrifice")
+        self.assertIn("--craft sacrifice destroys the item --equip-bought equips", stderr)
+
 
 class LogEndTest(unittest.TestCase):
     """A manual session passes only when the console log's last line is the engine's [Log end].
