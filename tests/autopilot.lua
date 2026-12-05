@@ -61,6 +61,10 @@
 -- tasks' id/criteria.taskType/count/value, reward, fulfilled, the contract's rerollCost:
 -- contracts_view.lua:155-156,400-407, contract_criteria_parser.lua:25-29) and
 -- ContractsService.reroll_task contracts_service.lua:10 (the refreshed contract, contracts.lua:28-34).
+-- buy_kind: offers' description.type (offer.lua:39). Gadget crafting: the recipes'
+-- validation_function (view_element_crafting_recipe.lua:164-177) and replace_perk's is_valid_item
+-- (view_element_crafting_recipe_blueprints.lua:139-152), the barter view's item types
+-- (crafting_mechanicus_barter_items_view.lua:41-46).
 -- buy_blessing: MasteryService.get_all_masteries_by_archetype/check_and_claim_all_masteries_levels/
 -- purchase_traits mastery_service.lua:362,606,443 (masteries by pattern id with traits as
 -- { trait_name, trait_status } :256-266,659-691; purchase_traits resolves with the refused
@@ -442,11 +446,17 @@ package.preload["scripts/settings/item/rank_settings"] = function()
 	return { max_trait_rank = 4, max_perk_rank = 4 }
 end
 -- Recipes whose can_craft refuses the candidates the test lists in forge.refuse (by perk or
--- blessing name, or "item") and whose costs name the recipe.
+-- blessing name, or "item") and whose costs name the recipe. validation_function offers the
+-- expertise and blessing recipes for weapons only (crafting_mechanicus_settings.lua:207-209,319-321;
+-- the others for any craftable item, :75-77,424-426); replace_perk's is_valid_item wants perks (:427-432).
 package.preload["scripts/settings/item/crafting_mechanicus_settings"] = function()
 	local recipes = {}
+	local weapons_only = { upgrade_expertise = true, replace_trait = true }
 	for _, name in ipairs({ "upgrade_item", "upgrade_expertise", "replace_perk", "replace_trait" }) do
 		recipes[name] = {
+			validation_function = function(item)
+				return not weapons_only[name] or item.item_type == "WEAPON_MELEE" or item.item_type == "WEAPON_RANGED"
+			end,
 			can_craft = function(ingredients, context)
 				forge.checks[#forge.checks + 1] = { recipe = name, ingredients = ingredients, context = context }
 				local candidate = context and (context.perk_items and context.perk_items[1]
@@ -456,6 +466,10 @@ package.preload["scripts/settings/item/crafting_mechanicus_settings"] = function
 			end,
 			get_costs = function() return { name .. "-costs" } end,
 		}
+	end
+	recipes.replace_perk.is_valid_item = function(item)
+		local valid = item.perks and #item.perks > 0
+		return valid, not valid and "loc_crafting_error_no_perks" or ""
 	end
 	return { recipes = recipes }
 end
@@ -1294,6 +1308,35 @@ run(7)
 check(#purchases == 0 and has_echo("autopilot: quitting (failed: purchase failed (no affordable active offer of 1))"),
 	"unaffordable store not a failure")
 
+-- buy_kind: only offers whose description.type is the kind (offer.lua:39); none is a failure
+-- that names the kind.
+local function typed(offer, kind)
+	offer.description = { type = kind }
+	return offer
+end
+load("stop_at=main_menu\nbuy_offer=credits\nbuy_kind=gadget\ntimeout_s=1000")
+check(has_echo("buy_offer=credits, buy_kind=gadget, equip_bought=false"), "buy_kind not parsed")
+offers = { typed(credits_offer("active", 100), "weapon"), typed(credits_offer("active", 5000), "gadget"),
+	typed(credits_offer("active", 300), "gadget") }
+views.main_menu_view = true
+run(7)
+check(#purchases == 1 and purchases[1] == offers[3], "bought an offer of another kind")
+load("stop_at=main_menu\nbuy_offer=credits\nbuy_kind=gadget\ntimeout_s=1000")
+offers = { typed(credits_offer("active", 100), "weapon"), typed(credits_offer("active", 5000), "gadget") }
+views.main_menu_view = true
+run(7)
+check(#purchases == 0 and has_echo("autopilot: quitting (failed: purchase failed (no affordable active gadget offer of 2))"),
+	"store without an affordable gadget not a failure")
+for plan, refusal in pairs({
+	["buy_kind=weapon"] = "buy_kind needs buy_offer",
+	["buy_kind=gadget\nbuy_offer=armoury"] = "buy_kind=gadget needs buy_offer credits or marks",
+}) do
+	load(plan .. "\nstop_at=main_menu\ntimeout_s=1000")
+	views.main_menu_view = true
+	run(1)
+	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"), "buy_kind plan not refused: " .. refusal)
+end
+
 -- buy_offer before a SoloPlay start: the continue waits for the purchase.
 load("buy_offer=credits\ntimeout_s=1000")
 purchase_promise = pending()
@@ -1530,6 +1573,36 @@ check(forge.calls[2] and describe(forge.calls[2]) == "{upgrade_gadget_rarity gea
 	and has_echo("autopilot: craft upgrade_rarity: master=content/items/gadgets/g1 rarity=1 level=nil perks=none "
 		.. "blessings=none -> master=content/items/gadgets/g1 rarity=2 level=nil perks=none blessings=none"),
 	"gadget not upgraded as a gadget")
+
+-- A gadget's perk replacement asks for the perks and the mastery of its (missing) pattern as the
+-- perk view does, and without mastery data opens on the top rank.
+load("stop_at=hub\nbuy_offer=credits\ncraft=replace_perk\ntimeout_s=1000")
+local gadget_perk = { id = "gadget_perk_a", rarity = 1 }
+forge.inventory = { ["gear-1"] = { name = "content/items/gadgets/g1", gear_id = "gear-1", item_type = "GADGET",
+	rarity = 3, perks = { gadget_perk } } }
+forge.perks["content/items/gadgets/g1"] = { [4] = { perks = { "gadget_perk_b" } } }
+forge.results = { { name = "content/items/gadgets/g1", gear_id = "gear-1", item_type = "GADGET", rarity = 3,
+	perks = { { id = "gadget_perk_b", rarity = 4 } } } }
+run_hub_purchase()
+check(forge_calls():match("\n(.*)$") == table.concat({ "{get_item_crafting_metadata content/items/gadgets/g1}",
+	"{get_mastery_by_pattern}", "{replace_perk_in_weapon gear-1 1 gadget_perk_b {replace_perk-costs} 4}" }, "\n")
+	and has_echo("autopilot: craft replace_perk perk 1=gadget_perk_b rank=4: master=content/items/gadgets/g1 rarity=3 "
+		.. "level=nil perks=gadget_perk_a:1 blessings=none -> master=content/items/gadgets/g1 rarity=3 level=nil "
+		.. "perks=gadget_perk_b:4 blessings=none"),
+	"gadget perk not replaced as the perk view does:\n" .. forge_calls())
+
+-- The modify view offers no expertise or blessing recipe for a gadget, the barter view lists
+-- weapons only, and the perk option is disabled for a gadget without perks: each fails before
+-- any request.
+for op, reason in pairs({ add_expertise = "not offered for GADGET", replace_blessing = "not offered for GADGET",
+	sacrifice = "not offered for GADGET", replace_perk = "recipe refuses: loc_crafting_error_no_perks" }) do
+	load("stop_at=hub\nbuy_offer=credits\ncraft=" .. op .. "\ntimeout_s=1000")
+	forge.inventory = { ["gear-1"] = { name = "content/items/gadgets/g1", gear_id = "gear-1", item_type = "GADGET",
+		rarity = 2, perks = {} } }
+	run_hub_purchase()
+	check(#forge.calls == 1 and has_echo("autopilot: quitting (failed: craft " .. op .. " failed (" .. reason .. "))"),
+		op .. " on a gadget not refused before any request:\n" .. forge_calls())
+end
 load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity\ntimeout_s=1000")
 forge.inventory = { ["gear-1"] = crafted(5, 380, 10, perk_a, bless_a) }
 forge.refuse.item = "loc_crafting_error_no_consecrate"

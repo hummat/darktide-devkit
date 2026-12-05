@@ -79,6 +79,17 @@ class RunnerOptionTest(unittest.TestCase):
         stderr = self.refused("--stop-at", "hub", "--buy-offer", "credits", "--equip-bought", "--craft", "sacrifice")
         self.assertIn("--craft sacrifice destroys the item --equip-bought equips", stderr)
 
+    def test_buy_kind_not_a_kind(self):
+        stderr = self.refused("--buy-offer", "credits", "--buy-kind", "curio")
+        self.assertIn("--buy-kind takes weapon or gadget", stderr)
+
+    def test_buy_kind_without_buy_offer(self):
+        self.assertIn("--buy-kind needs --buy-offer", self.refused("--buy-kind", "gadget"))
+
+    def test_gadget_from_the_armoury(self):
+        stderr = self.refused("--buy-offer", "armoury", "--buy-kind", "gadget")
+        self.assertIn("--buy-kind gadget needs --buy-offer credits or marks", stderr)
+
     def test_contracts_outside_the_hub(self):
         self.assertIn("--contracts needs --stop-at hub or hub_mission", self.refused("--contracts"))
 

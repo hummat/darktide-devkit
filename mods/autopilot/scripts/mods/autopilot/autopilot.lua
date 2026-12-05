@@ -51,7 +51,7 @@ local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
-	"equip_bought", "craft", "buy_blessing", "contracts", "contract_reroll", "create_operative", "missions",
+	"buy_kind", "equip_bought", "craft", "buy_blessing", "contracts", "contract_reroll", "create_operative", "missions",
 }
 -- Keys that take a whole number from 1; select_operative and contract_reroll have no default and stay unset.
 local PLAN_COUNTS = { select_operative = true, contract_reroll = true, missions = true }
@@ -72,6 +72,9 @@ local PLAN_CHOICES = {
 	mission_end = { quit = true, complete = true, run_through = true },
 	after_end = { quit = true, main_menu = true, hub = true },
 	buy_offer = { credits = true, armoury = true, marks = true }, -- no default: unset buys nothing
+	-- No default: unset takes any offer. An offer's description.type names what it sells
+	-- (offer.lua:39; store_view.lua:1059 tells weapon item offers by it).
+	buy_kind = { weapon = true, gadget = true },
 	-- No default: unset creates nothing. Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22
 	-- names each archetype after its settings file).
 	create_operative = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
@@ -85,10 +88,17 @@ local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
 -- The plan lists them comma-separated, run in that order.
 local CRAFT_OP_NAMES = { upgrade_rarity = true, add_expertise = true, replace_perk = true, replace_blessing = true,
 	sacrifice = true }
+-- The modify view's recipe of each operation; it offers a recipe for the item only when the
+-- recipe's validation_function allows the item (view_element_crafting_recipe.lua:164-177).
+local CRAFT_OP_RECIPES = { upgrade_rarity = "upgrade_item", add_expertise = "upgrade_expertise",
+	replace_perk = "replace_perk", replace_blessing = "replace_trait" }
+-- The item types the barter view lists for a sacrifice (crafting_mechanicus_barter_items_view.lua:41-46).
+local SACRIFICE_ITEM_TYPES = { WEAPON_MELEE = true, WEAPON_RANGED = true }
 -- The items the modify view lists (crafting_mechanicus_modify_view.lua:36-51).
 local CRAFT_SLOTS = { "slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3" }
 local CRAFT_ITEM_TYPES = { "WEAPON_MELEE", "WEAPON_RANGED", "GADGET" }
 local CRAFTING_RECIPES_PATH = "scripts/settings/item/crafting_mechanicus_settings"
+local PROGRESSION_UNLOCKS_PATH = "scripts/settings/player/player_progression_unlocks"
 -- contracts: Melk's facility view, the tab view its first intro option opens
 -- (contracts_background_view_definitions.lua:15-32), and how long each of them gets to answer.
 local CONTRACTS_VIEW = "contracts_background_view"
@@ -480,7 +490,8 @@ end
 -- (credits_goods_vendor_view.lua:417-431, item_blueprints.lua:1462-1470: profile.current_level,
 -- base_view.lua:294-300). All stores belong to the local player's archetype
 -- (store_service.lua:178-186); the main menu sets the selected operative's profile on that player
--- (state_main_menu.lua:11-16,222-229), the hub's player is the operative.
+-- (state_main_menu.lua:11-16,222-229), the hub's player is the operative. buy_kind keeps only the
+-- credits or marks offers whose description.type is that kind; the armoury sells weapons only.
 local function _start_purchase()
 	local purchase = { state = "pending" }
 	_purchase = purchase
@@ -521,8 +532,9 @@ local function _start_purchase()
 				end
 			end
 		else
+			local kind = _plan.buy_kind
 			for i, offer in ipairs(offers) do
-				local amount = affordable(offer)
+				local amount = (not kind or offer.description and offer.description.type == kind) and affordable(offer)
 				if amount then
 					chosen, text = offer, string.format("offer %d of %d price=%d %s", i, #offers, amount, currency)
 					break
@@ -531,8 +543,9 @@ local function _start_purchase()
 		end
 		if not chosen then
 			purchase.state = "failed"
-			purchase.reason = currency == "marks" and "no affordable offer" or string.format(
-				"no affordable active %soffer of %d", armoury and "unlocked armoury " or "", #offers)
+			purchase.reason = currency == "marks" and not _plan.buy_kind and "no affordable offer" or string.format(
+				"no affordable active %s%soffer of %d", armoury and "unlocked armoury " or "",
+				_plan.buy_kind and _plan.buy_kind .. " " or "", #offers)
 			return
 		end
 		purchase.text = text
@@ -586,9 +599,20 @@ local function _start_equip()
 		equip.state, equip.reason = "failed", "bought item has no slot"
 		return
 	end
+	-- A gadget slot opens at the operative level the inventory shows on it
+	-- (inventory_background_view.lua:1133-1183: gadget_slot_<n> for slot_attachment_<n>), and the
+	-- inventory keeps it locked below that level (inventory_view_content_blueprints.lua:1235-1249).
+	local player = Managers.player:local_player(1)
+	local gadget_slot = slot:match("^slot_attachment_(%d)$")
+	local required_level = gadget_slot and require(PROGRESSION_UNLOCKS_PATH)["gadget_slot_" .. gadget_slot]
+	local level = player:profile().current_level
+	if required_level and not (level and level >= required_level) then
+		equip.state, equip.reason = "failed", string.format("%s locked below level %d (operative level %s)", slot,
+			required_level, tostring(level))
+		return
+	end
 
 	equip.slot, equip.gear_id, equip.master_id = slot, item.uuid, item.masterDataInstance.id
-	local player = Managers.player:local_player(1)
 	local peer_id, local_player_id = player:peer_id(), player:local_player_id()
 	Managers.data_service.profiles:equip_items_in_slots(player:character_id(), { [slot] = item.uuid }, {})
 		:next(function()
@@ -691,6 +715,13 @@ end
 -- allows replaces the first perk (replace_perk_view.lua:330-340 fills the ingredients from it).
 -- replace_perk_in_weapon takes the costs before the tier (crafting_service.lua:141).
 function CRAFT_OPS.replace_perk(op, item, recipes)
+	-- The modify view disables the option for an item the recipe rejects, such as one without perks
+	-- (view_element_crafting_recipe_blueprints.lua:139-152).
+	local recipe = recipes.replace_perk
+	local valid, reason = recipe.is_valid_item(item)
+	if not valid then
+		return _refused(op, _recipe_refusal(reason))
+	end
 	local crafting, perks_by_rank = Managers.data_service.crafting, nil
 	return crafting:get_item_crafting_metadata(item.name):next(function(data)
 		perks_by_rank = data.perks
@@ -698,7 +729,6 @@ function CRAFT_OPS.replace_perk(op, item, recipes)
 	end):next(function(mastery_data)
 		local rank = next(mastery_data) and require("scripts/utilities/mastery").get_max_perk_rarity_unlocked_level(mastery_data)
 			or require("scripts/settings/item/rank_settings").max_perk_rank
-		local recipe = recipes.replace_perk
 		local rank_perks = perks_by_rank[rank] and perks_by_rank[rank].perks or {}
 		for _, perk_name in ipairs(rank_perks) do
 			local ingredients = { item = item, existing_perk_index = 1, perk_ids = { perk_name },
@@ -754,6 +784,9 @@ end
 -- so only the returned gear ids tell the sacrifice happened. The view then claims new mastery levels
 -- (:1571); the autopilot does not.
 function CRAFT_OPS.sacrifice(op, item)
+	if not SACRIFICE_ITEM_TYPES[item.item_type] then
+		return _refused(op, "not offered for " .. tostring(item.item_type))
+	end
 	local settings = Managers.data_service.crafting:get_sacrifice_mastery_costs() or {}
 	local expertise_text, has_expertise = require("scripts/utilities/items").expertise_level(item, true)
 	local min_rarity = settings.minimumRarity and settings.minimumRarity + 1 or 0
@@ -784,7 +817,14 @@ end
 
 local function _start_craft_op(name, item)
 	local op = { state = "pending", args = "", before = _item_summary(item) }
-	local promise = CRAFT_OPS[name](op, item, require(CRAFTING_RECIPES_PATH).recipes)
+	local recipes = require(CRAFTING_RECIPES_PATH).recipes
+	local recipe = recipes[CRAFT_OP_RECIPES[name]]
+	local promise
+	if recipe and not recipe.validation_function(item) then
+		_refused(op, "not offered for " .. tostring(item.item_type))
+	else
+		promise = CRAFT_OPS[name](op, item, recipes)
+	end
 	if not promise then
 		op.state = "failed"
 		return op
@@ -2122,6 +2162,10 @@ if _plan then
 		_plan_refusal = "missions above 1 need stop_at=hub_mission, after_end=hub and mission_end complete or run_through"
 	elseif _plan.equip_bought and not _plan.buy_offer then
 		_plan_refusal = "equip_bought needs buy_offer"
+	elseif _plan.buy_kind and not _plan.buy_offer then
+		_plan_refusal = "buy_kind needs buy_offer"
+	elseif _plan.buy_kind == "gadget" and _plan.buy_offer == "armoury" then
+		_plan_refusal = "buy_kind=gadget needs buy_offer credits or marks"
 	elseif _raw_plan.craft and not _plan.craft then
 		_plan_refusal = "invalid craft '" .. _raw_plan.craft .. "'"
 	elseif _plan.craft and not _plan.buy_offer then

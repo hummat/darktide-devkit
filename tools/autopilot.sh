@@ -29,6 +29,8 @@ Usage: tools/autopilot.sh [options]
                          operative buy (unlocked at its level, credits cover it); marks: the first
                          active offer of Melk's requisitions the marks cover. The continue (or
                          the --stop-at main_menu quit) waits for the purchase
+  --buy-kind K           with --buy-offer credits or marks, take only offers of kind K: weapon or
+                         gadget (the offer's description type); Brunt's armoury sells weapons only
   --equip-bought         after --buy-offer bought, equip the first bought item in its first slot
                          through the game's profiles service; the mission start logs that slot of
                          the operative's loadout. Needs --buy-offer
@@ -94,6 +96,7 @@ after_end=quit
 invulnerable=false
 select_operative=""
 buy_offer=""
+buy_kind=""
 equip_bought=false
 craft=""
 buy_blessing=false
@@ -117,8 +120,8 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --equip-bought | --craft | --buy-blessing | --contracts | --contract-reroll | --create-operative | \
-		--missions | --set) plan_options+=("$1") ;;&
+		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --contracts | --contract-reroll | \
+		--create-operative | --missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -127,6 +130,7 @@ while [[ $# -gt 0 ]]; do
 	--invulnerable) invulnerable=true; shift ;;
 	--select-operative) select_operative="$2"; shift 2 ;;
 	--buy-offer) buy_offer="$2"; shift 2 ;;
+	--buy-kind) buy_kind="$2"; shift 2 ;;
 	--equip-bought) equip_bought=true; shift ;;
 	--craft) craft="$2"; shift 2 ;;
 	--buy-blessing) buy_blessing=true; shift ;;
@@ -165,6 +169,9 @@ fi
 	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"
 [[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury || "$buy_offer" == marks ]] ||
 	die "--buy-offer takes credits, armoury or marks"
+[[ -z "$buy_kind" || "$buy_kind" == weapon || "$buy_kind" == gadget ]] || die "--buy-kind takes weapon or gadget"
+[[ -z "$buy_kind" || -n "$buy_offer" ]] || die "--buy-kind needs --buy-offer"
+[[ "$buy_kind" != gadget || "$buy_offer" != armoury ]] || die "--buy-kind gadget needs --buy-offer credits or marks"
 [[ "$equip_bought" == false || -n "$buy_offer" ]] || die "--equip-bought needs --buy-offer"
 if [[ -n "$craft" ]]; then
 	craft_op='(upgrade_rarity|add_expertise|replace_perk|replace_blessing|sacrifice)'
@@ -326,6 +333,7 @@ else
 			"$timeout" "$stop_at" "$duration" "$mission_end" "$after_end" "$invulnerable"
 		[[ -z "$select_operative" ]] || printf 'select_operative=%s\n' "$select_operative"
 		[[ -z "$buy_offer" ]] || printf 'buy_offer=%s\n' "$buy_offer"
+		[[ -z "$buy_kind" ]] || printf 'buy_kind=%s\n' "$buy_kind"
 		printf 'equip_bought=%s\n' "$equip_bought"
 		[[ -z "$craft" ]] || printf 'craft=%s\n' "$craft"
 		printf 'buy_blessing=%s\n' "$buy_blessing"
@@ -349,7 +357,7 @@ if [[ "$manual" == true ]]; then
 	echo "Launching Darktide (manual session, no plan; play, then quit the game)"
 else
 	echo "Launching Darktide (plan: timeout=${timeout}s stop_at=$stop_at duration=${duration}s" \
-		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable missions=$missions${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer} equip_bought=$equip_bought${extra_keys[*]:+ ${extra_keys[*]}})"
+		"mission_end=$mission_end after_end=$after_end invulnerable=$invulnerable missions=$missions${select_operative:+ select_operative=$select_operative}${buy_offer:+ buy_offer=$buy_offer}${buy_kind:+ buy_kind=$buy_kind} equip_bought=$equip_bought${extra_keys[*]:+ ${extra_keys[*]}})"
 fi
 steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS
