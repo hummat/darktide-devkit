@@ -58,5 +58,43 @@ class RunnerOptionTest(unittest.TestCase):
         self.assertIn("--missions takes a number from 1", self.refused("--missions", "0"))
 
 
+class LogEndTest(unittest.TestCase):
+    """A manual session passes only when the console log's last line is the engine's [Log end].
+
+    A stub `steam` writes the console log and a stub `pgrep` reports no game, so the runner reads
+    the log right after launching; nothing touches a real install.
+    """
+
+    def manual_run(self, log_text):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "game" / "mods").mkdir(parents=True)
+            (root / "game" / "mods" / "mod_load_order.txt").write_text("dmf\n")
+            (root / "logs").mkdir()
+            (root / "log.txt").write_bytes(log_text.encode())
+            stubs = root / "bin"
+            stubs.mkdir()
+            (stubs / "steam").write_text(f'#!/bin/sh\ncp "{root}/log.txt" "{root}/logs/console-1.log"\n')
+            (stubs / "pgrep").write_text("#!/bin/sh\nexit 1\n")
+            for stub in stubs.iterdir():
+                stub.chmod(0o755)
+            env = dict(os.environ, DARKTIDE_DIR=str(root / "game"), DARKTIDE_LOG_DIR=str(root / "logs"),
+                       PATH=f"{stubs}:{os.environ['PATH']}")
+            return subprocess.run(["bash", str(RUNNER), "--manual"], capture_output=True, text=True, env=env,
+                                  timeout=30)
+
+    def test_log_end_inside_a_dump_is_not_the_end(self):
+        result = self.manual_run("00:35:43.834 [Application] Lua signals application exit.\n"
+                                 "promise dump {\n[Log end]\n}\n"
+                                 "[D3D12_RESOURCE] Render Target '#ID[1]' was not released\n")
+        self.assertIn("[Log end] MISSING", result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_log_end_last_line_with_crlf(self):
+        result = self.manual_run("00:35:43.834 [Application] Lua signals application exit.\r\n[Log end]\r\n\r\n")
+        self.assertIn("[Log end] present", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

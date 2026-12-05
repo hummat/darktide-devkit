@@ -42,19 +42,26 @@ Usage: tools/autopilot.sh [options]
   --pre-launch CMD       run bash -c CMD right before launching; nonzero aborts the launch
   --on-start CMD         run bash -c CMD once Darktide.exe runs, with its pid in AUTOPILOT_GAME_PID;
                          nonzero kills the game
+  --evidence-dir DIR     where a hung shutdown's hang-tasks.txt and new crash dumps go (default: a
+                         new mktemp directory, made only when there is something to write)
   --manual               a session someone plays: no plan file (a stale one is removed), the load
-                         order need not list autopilot, no timeout or quit-hang kill; waits until the
-                         game exits. Takes only --mods, --pre-launch and --on-start.
+                         order need not list autopilot, no timeout; waits until the game exits.
+                         Takes only --mods, --pre-launch, --on-start and --evidence-dir.
 
 Mission and difficulty come from the current SoloPlay settings. The load order must list
 autopilot (except with --manual). The last output line is AUTOPILOT_LOG=<console log>. Exit status 0
 when the game quit on its own for a reason other than the timeout or a reason starting with
-"failed:"; with --manual, when the console log ends with [Log end].
+"failed:"; with --manual, when the console log's last line is [Log end].
+
+A game still running 60 s after the Lua quit ("Lua signals application exit", or the autopilot's
+quitting line) hangs in native shutdown: its threads go to hang-tasks.txt, and at 90 s it is
+killed. Crash dumps written since the launch are copied there too.
 EOF
 }
 
 GAME_DIR="${DARKTIDE_DIR:-$HOME/.local/share/Steam/steamapps/common/Warhammer 40,000 DARKTIDE}"
 LOG_DIR="${DARKTIDE_LOG_DIR:-$HOME/.local/share/Steam/steamapps/compatdata/1361210/pfx/drive_c/users/steamuser/AppData/Roaming/Fatshark/Darktide/console_logs}"
+CRASH_DIR="$(dirname "$LOG_DIR")/crash_dumps"
 PLAN_FILE="$GAME_DIR/binaries/devkit_autopilot.txt"
 LOAD_ORDER_FILE="$GAME_DIR/mods/mod_load_order.txt"
 MOD_LINK="$GAME_DIR/mods/autopilot"
@@ -75,6 +82,7 @@ mods=""
 pre_launch=""
 on_start=""
 manual=false
+evidence_dir=""
 plan_options=()
 
 die() {
@@ -100,6 +108,7 @@ while [[ $# -gt 0 ]]; do
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
 	--on-start) on_start="$2"; shift 2 ;;
+	--evidence-dir) evidence_dir="$2"; shift 2 ;;
 	--manual) manual=true; shift ;;
 	-h | --help) usage; exit 0 ;;
 	*) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -162,6 +171,48 @@ newest_log() {
 
 user_mods() {
 	awk '!/^[[:space:]]*(--|$)/ { print $1 }' "$1"
+}
+
+# True when the console log's last non-empty line is "[Log end]", the engine's final line. A
+# "[Log end]" elsewhere (inside a dumped Lua promise) does not count. CRs are stripped in case the
+# Windows process writes CRLF.
+log_ended() {
+	[[ "$(tr -d '\r' <"$1" | awk 'NF { last = $0 } END { print last }')" == "[Log end]" ]]
+}
+
+ensure_evidence_dir() {
+	[[ -n "$evidence_dir" ]] || evidence_dir="$(mktemp -d "${TMPDIR:-/tmp}/darktide-hang.XXXXXX")"
+	mkdir -p "$evidence_dir"
+}
+
+# Per thread of the hung game: tid, comm, state (stat field 3, read after the last ")" since comm
+# may hold spaces or parentheses), wchan, and the syscall it waits in. Plain /proc reads, no ptrace
+# attach; a file that cannot be read (syscall needs ptrace rights) records the error instead.
+# Sets hang_file.
+capture_hang() {
+	local pid="$1" task stat state
+	ensure_evidence_dir
+	hang_file="$evidence_dir/hang-tasks.txt"
+	{
+		printf 'pid %s\ntid\tcomm\tstate\twchan\tsyscall\n' "$pid"
+		for task in /proc/"$pid"/task/*; do
+			stat="$(cat "$task/stat" 2>&1)"
+			state="${stat##*) }"
+			printf '%s\t%s\t%s\t%s\t%s\n' "${task##*/}" "$(cat "$task/comm" 2>&1)" "${state%% *}" \
+				"$(cat "$task/wchan" 2>&1)" "$(cat "$task/syscall" 2>&1 | tr '\n' ' ')"
+		done
+	} >"$hang_file" 2>&1
+}
+
+# Crash dumps the game wrote since the launch (crash_dumps/ next to console_logs/).
+copy_crash_dumps() {
+	local dump copied=0
+	while IFS= read -r -d '' dump; do
+		ensure_evidence_dir
+		cp -p "$dump" "$evidence_dir/"
+		copied=$((copied + 1))
+	done < <(find "$CRASH_DIR" -maxdepth 1 -type f -newermt "@$launch_epoch" -print0 2>/dev/null)
+	((copied == 0)) || echo "Copied $copied crash dump(s) from $CRASH_DIR to $evidence_dir"
 }
 
 if game_running; then
@@ -246,6 +297,7 @@ else
 fi
 steam -applaunch 1361210 >/dev/null 2>&1 &
 launch_t=$SECONDS
+launch_epoch="$(date +%s)"
 
 if [[ -n "$on_start" ]]; then
 	pid=""
@@ -274,25 +326,28 @@ log="$(newest_log)"
 echo "Console log: $log"
 
 # The mod quits the game at its own timeout; allow 300 s on top for boot and shutdown. A game
-# still running 90 s after the mod's quit hangs in native shutdown; it is killed, and the exit
-# status still follows the quit reason.
+# still running 60 s after the quit hangs in native shutdown: its threads are captured, and at 90 s
+# it is killed; the exit status still follows the quit reason. A manual session has no timeout,
+# but its quit gets the same hang watch.
 killed=false
 quit_seen_t=""
-# A manual session runs until the player quits; it is never killed.
+hang_file=""
+hang_killed=false
 until ! game_running; do
-	if [[ "$manual" == true ]]; then
-		sleep 10
-		continue
-	fi
-	if [[ -z "$quit_seen_t" ]] && grep -q '\[MOD\]\[autopilot\]\[ECHO\] autopilot: quitting (' "$log"; then
+	if [[ -z "$quit_seen_t" ]] &&
+		grep -qE '\[MOD\]\[autopilot\]\[ECHO\] autopilot: quitting \(|\[Application\] Lua signals application exit' "$log"; then
 		quit_seen_t=$SECONDS
 	fi
+	if [[ -n "$quit_seen_t" && -z "$hang_file" ]] && ((SECONDS - quit_seen_t >= 60)) && pid="$(game_pid)"; then
+		capture_hang "$pid"
+	fi
 	if [[ -n "$quit_seen_t" ]] && ((SECONDS - quit_seen_t >= 90)); then
-		echo "game still running 90 s after quitting; killed (native shutdown hang)"
+		echo "game still running 90 s after quitting; captured ${hang_file:-nothing (no game pid)} and killed it (native shutdown hang)"
 		pkill -f 'Darktide\.exe' || true
+		hang_killed=true
 		break
 	fi
-	if ((SECONDS - launch_t >= timeout + 300)); then
+	if [[ "$manual" == false ]] && ((SECONDS - launch_t >= timeout + 300)); then
 		echo "Game still running after $((timeout + 300)) s; killing it." >&2
 		pkill -f 'Darktide\.exe' || true
 		killed=true
@@ -300,6 +355,10 @@ until ! game_running; do
 	fi
 	sleep 10
 done
+if [[ -n "$hang_file" && "$hang_killed" == false ]]; then
+	echo "game was still running 60 s after quitting (threads in $hang_file), then exited by itself"
+fi
+copy_crash_dumps
 
 echo
 echo "=== Autopilot lines ==="
@@ -307,10 +366,10 @@ awk '/autopilot: / { sub(/^.*\]\[ECHO\] /, substr($0, 1, 12) " "); print }' "$lo
 echo
 echo "=== Cold-boot checks (rehook active | [ERROR] | lua error | CRASH) ==="
 grep -E 'rehook active|\[ERROR\]|lua error|CRASH' "$log" || echo "(none)"
-grep -q '^\[Log end\]' "$log" && echo "[Log end] present" || echo "[Log end] MISSING"
+log_ended "$log" && echo "[Log end] present" || echo "[Log end] MISSING"
 
 if [[ "$manual" == true ]]; then
-	grep -q '^\[Log end\]' "$log" || exit 1
+	log_ended "$log" || exit 1
 	exit 0
 fi
 

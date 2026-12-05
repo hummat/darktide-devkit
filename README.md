@@ -85,16 +85,28 @@ and aborts on failure. `--on-start CMD` runs once a `Darktide.exe` process exist
 `AUTOPILOT_GAME_PID`, and kills the game if CMD fails. The runner exits 0 when the game quit on its
 own for a reason other than the timeout; quit reasons starting with `failed:` (SoloPlay missing, the
 hub run leaving its path or failing a hub check, a missing operative, a rejected selection save, a
-failed purchase or a failed operative creation) make it exit 1. A game still running 90 s after the
-mod's quit is killed (`game still running 90 s after quitting; killed (native shutdown hang)`); the
-exit status still follows the quit reason. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game
-and console-log directories.
+failed purchase or a failed operative creation) make it exit 1. `DARKTIDE_DIR` and
+`DARKTIDE_LOG_DIR` override the game and console-log directories.
+
+The game sometimes hangs in native shutdown after the Lua quit: the window closes, but
+`Darktide.exe` stays, blocked with no CPU use. The runner watches for that after the quit (the
+autopilot's `quitting (` line or the engine's `[Application] Lua signals application exit.`). A
+game still running 60 s later has its threads written to `hang-tasks.txt`, one tab-separated line
+per thread of the game pid: tid, `comm`, state (field 3 of `stat`), `wchan` and
+`/proc/<pid>/task/<tid>/syscall`. These are plain `/proc` reads without sudo or a ptrace attach;
+`syscall` usually needs ptrace rights, so the line then holds the read error. At 90 s the game is
+killed (`game still running 90 s after quitting; captured <dir>/hang-tasks.txt and killed it (native
+shutdown hang)`); the exit status still follows the quit reason. After every run, crash dumps the
+game wrote to its `crash_dumps/` directory since the launch are copied next to it. Both go to
+`--evidence-dir DIR`, or to a new `mktemp` directory created only when there is something to write.
 
 `--manual` launches a session someone plays: the runner writes no plan (and removes a stale one, so
 the autopilot mod stays idle), the load order need not list autopilot, and the game is never killed
-for the timeout or a quit hang. `--mods`, `--pre-launch` and `--on-start` work as above; every
-option that only feeds the plan is rejected. The runner waits until the game exits, prints the same
-summary and `AUTOPILOT_LOG=` line, and exits 0 when the console log has `[Log end]`, else 1.
+for the timeout; a quit that hangs is captured and killed as above. `--mods`, `--pre-launch`,
+`--on-start` and `--evidence-dir` work as above; every option that only feeds the plan is rejected.
+The runner waits until the game exits, prints the same summary and `AUTOPILOT_LOG=` line, and exits
+0 when the console log's last non-empty line is `[Log end]`, else 1. A `[Log end]` elsewhere in
+the log (inside a dumped Lua promise) does not count, in either mode's `[Log end] present` line.
 
 Other mods can read the run state through `get_mod("autopilot")`: `is_active()`,
 `plan_value(key)` and `mission_elapsed_s()` (seconds since the mission settled, nil outside a
