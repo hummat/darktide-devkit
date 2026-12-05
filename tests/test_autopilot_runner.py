@@ -106,13 +106,14 @@ class RunnerOptionTest(unittest.TestCase):
 
 
 class LogEndTest(unittest.TestCase):
-    """A manual session passes only when the console log's last line is the engine's [Log end].
+    """A manual session passes only when the console log's last line is the engine's [Log end] and
+    the log holds no engine crash.
 
-    A stub `steam` writes the console log and a stub `pgrep` reports no game, so the runner reads
-    the log right after launching; nothing touches a real install.
+    A stub `steam` writes the console log and a stub `pgrep` reports no game, or one that runs until
+    the runner's `pkill`; nothing touches a real install.
     """
 
-    def manual_run(self, log_text):
+    def manual_run(self, log_text, game_until_killed=False):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             (root / "game" / "mods").mkdir(parents=True)
@@ -122,7 +123,11 @@ class LogEndTest(unittest.TestCase):
             stubs = root / "bin"
             stubs.mkdir()
             (stubs / "steam").write_text(f'#!/bin/sh\ncp "{root}/log.txt" "{root}/logs/console-1.log"\n')
-            (stubs / "pgrep").write_text("#!/bin/sh\nexit 1\n")
+            # With game_until_killed, a game process runs from the launch until the runner's pkill.
+            running = (f'[ -e "{root}/logs/console-1.log" ] && [ ! -e "{root}/killed" ] && echo 4242 && exit 0\n'
+                       if game_until_killed else "") + "exit 1\n"
+            (stubs / "pgrep").write_text("#!/bin/sh\n" + running)
+            (stubs / "pkill").write_text(f'#!/bin/sh\ntouch "{root}/killed"\n')
             for stub in stubs.iterdir():
                 stub.chmod(0o755)
             env = dict(os.environ, DARKTIDE_DIR=str(root / "game"), DARKTIDE_LOG_DIR=str(root / "logs"),
@@ -141,6 +146,14 @@ class LogEndTest(unittest.TestCase):
         result = self.manual_run("00:35:43.834 [Application] Lua signals application exit.\r\n[Log end]\r\n\r\n")
         self.assertIn("[Log end] present", result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_crash_kills_the_game_at_its_reporter_and_fails(self):
+        # The end of FullSolo's run 22j: an engine crash block, then [Log end], and the game kept running.
+        result = self.manual_run("11:17:23.002 <<Crash>>Access violation (0xc0000005) in build 1\n<</Crash>>\n"
+                                 "<<Error Context>>\nunload package\t#ID[1]\n<</Error Context>>\n[Log end]\n",
+                                 game_until_killed=True)
+        self.assertIn("game crashed and still runs at its crash reporter; killed it", result.stdout)
+        self.assertEqual(result.returncode, 1, "a crashed session passed: " + result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

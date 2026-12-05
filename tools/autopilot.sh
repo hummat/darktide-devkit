@@ -72,11 +72,12 @@ Usage: tools/autopilot.sh [options]
 Mission and difficulty come from the current SoloPlay settings. The load order must list
 autopilot (except with --manual). The last output line is AUTOPILOT_LOG=<console log>. Exit status 0
 when the game quit on its own for a reason other than the timeout or a reason starting with
-"failed:"; with --manual, when the console log's last line is [Log end].
+"failed:"; with --manual, when the console log's last line is [Log end] and it holds no <<Crash>>.
 
 A game still running 60 s after the Lua quit ("Lua signals application exit", or the autopilot's
 quitting line) hangs in native shutdown: its threads go to hang-tasks.txt, and at 90 s it is
-killed. Crash dumps written since the launch are copied there too.
+killed. A game still running after an engine crash (<<Crash>> and then [Log end] in its log) is
+killed at once. Crash dumps written since the launch are copied there too.
 EOF
 }
 
@@ -398,13 +399,19 @@ echo "Console log: $log"
 
 # The mod quits the game at its own timeout; allow 300 s on top for boot and shutdown. A game
 # still running 60 s after the quit hangs in native shutdown: its threads are captured, and at 90 s
-# it is killed; the exit status still follows the quit reason. A manual session has no timeout,
-# but its quit gets the same hang watch.
+# it is killed; the exit status still follows the quit reason. An engine crash writes its <<Crash>>
+# block, the dump's path and then [Log end]; a game still running after that waits at the crash
+# reporter and is killed at once. A manual session has no timeout, but gets the same watches.
 killed=false
 quit_seen_t=""
 hang_file=""
 hang_killed=false
 until ! game_running; do
+	if grep -q '<<Crash>>' "$log" && log_ended "$log"; then
+		echo "game crashed and still runs at its crash reporter; killed it"
+		pkill -f 'Darktide\.exe' || true
+		break
+	fi
 	if [[ -z "$quit_seen_t" ]] &&
 		grep -qE '\[MOD\]\[autopilot\]\[ECHO\] autopilot: quitting \(|\[Application\] Lua signals application exit' "$log"; then
 		quit_seen_t=$SECONDS
@@ -435,12 +442,13 @@ echo
 echo "=== Autopilot lines ==="
 awk '/autopilot: / { sub(/^.*\]\[ECHO\] /, substr($0, 1, 12) " "); print }' "$log"
 echo
-echo "=== Cold-boot checks (rehook active | [ERROR] | lua error | CRASH) ==="
-grep -E 'rehook active|\[ERROR\]|lua error|CRASH' "$log" || echo "(none)"
+echo "=== Cold-boot checks (rehook active | [ERROR] | lua error | CRASH | <<Crash>>) ==="
+grep -E 'rehook active|\[ERROR\]|lua error|CRASH|<<Crash>>' "$log" || echo "(none)"
 log_ended "$log" && echo "[Log end] present" || echo "[Log end] MISSING"
 
 if [[ "$manual" == true ]]; then
-	log_ended "$log" || exit 1
+	# A crash also ends the log with [Log end].
+	log_ended "$log" && ! grep -q '<<Crash>>' "$log" || exit 1
 	exit 0
 fi
 

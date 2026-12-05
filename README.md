@@ -110,13 +110,20 @@ shutdown hang)`); the exit status still follows the quit reason. After every run
 game wrote to its `crash_dumps/` directory since the launch are copied next to it. Both go to
 `--evidence-dir DIR`, or to a new `mktemp` directory created only when there is something to write.
 
+An engine crash writes a `<<Crash>>` block, the crash dump's path and `[Log end]` to the console log,
+and the game can then sit at its crash reporter without exiting. When the log holds a `<<Crash>>`
+block and ends with `[Log end]`, the runner kills the game at once (`game crashed and still runs at
+its crash reporter; killed it`) and copies the dump as above. The summary's checks list the
+`<<Crash>>` line.
+
 `--manual` launches a session someone plays: the runner writes no plan (and removes a stale one, so
 the autopilot mod stays idle), the load order need not list autopilot, and the game is never killed
 for the timeout; a quit that hangs is captured and killed as above. `--mods`, `--pre-launch`,
 `--on-start` and `--evidence-dir` work as above; every option that only feeds the plan is rejected.
 The runner waits until the game exits, prints the same summary and `AUTOPILOT_LOG=` line, and exits
-0 when the console log's last non-empty line is `[Log end]`, else 1. A `[Log end]` elsewhere in
-the log (inside a dumped Lua promise) does not count, in either mode's `[Log end] present` line.
+0 when the console log's last non-empty line is `[Log end]` and the log holds no `<<Crash>>` block,
+else 1. A `[Log end]` elsewhere in the log (inside a dumped Lua promise) does not count, in either
+mode's `[Log end] present` line.
 
 Other mods can read the run state through `get_mod("autopilot")`: `is_active()`,
 `plan_value(key)` and `mission_elapsed_s()` (seconds since the mission settled, nil outside a
