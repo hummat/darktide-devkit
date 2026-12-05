@@ -346,6 +346,13 @@ fi
 until [[ "$(newest_log)" != "$previous_log" ]]; do
 	if ((SECONDS - launch_t >= 300)); then
 		echo "No new console log within 300 s; did the game start?" >&2
+		# A game that started but hangs before its first log line would otherwise keep running, and a
+		# caller waiting for it to exit would wait forever: capture its threads and kill it.
+		if pid="$(game_pid)"; then
+			capture_hang "$pid"
+			echo "Darktide.exe runs without a console log; captured $hang_file and killed it" >&2
+			pkill -KILL -f 'Darktide\.exe' || true
+		fi
 		exit 1
 	fi
 	sleep 5
