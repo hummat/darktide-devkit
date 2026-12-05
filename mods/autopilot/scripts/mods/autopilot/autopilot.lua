@@ -51,7 +51,8 @@ local OPERATIVE_NAME = "Autopilot"
 local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_operative", "buy_offer",
-	"buy_kind", "equip_bought", "craft", "buy_blessing", "contracts", "contract_reroll", "create_operative", "missions",
+	"buy_kind", "equip_bought", "craft", "buy_blessing", "talents", "contracts", "contract_reroll", "create_operative",
+	"missions",
 }
 -- Keys that take a whole number from 1; select_operative and contract_reroll have no default and stay unset.
 local PLAN_COUNTS = { select_operative = true, contract_reroll = true, missions = true }
@@ -65,6 +66,7 @@ local PLAN_DEFAULTS = {
 	invulnerable = false,
 	equip_bought = false,
 	buy_blessing = false,
+	talents = false,
 	contracts = false,
 }
 local PLAN_CHOICES = {
@@ -104,6 +106,12 @@ local PROGRESSION_UNLOCKS_PATH = "scripts/settings/player/player_progression_unl
 local CONTRACTS_VIEW = "contracts_background_view"
 local CONTRACTS_TAB_VIEW = "contracts_view"
 local CONTRACT_WAIT_S = 10
+-- talents: the talent builder view, its layout parser and the profile presets it starts from, and
+-- how long the operative's profile gets to show the saved talents.
+local TALENT_BUILDER_VIEW_PATH = "scripts/ui/views/talent_builder_view/talent_builder_view"
+local TALENT_LAYOUT_PARSER_PATH = "scripts/ui/views/talent_builder_view/utilities/talent_layout_parser"
+local PROFILE_UTILS_PATH = "scripts/utilities/profile_utils"
+local TALENT_SYNC_WAIT_S = 10
 
 local _raw_plan
 local _plan
@@ -136,6 +144,9 @@ local _blessing
 -- data is the contract as the view or the last reroll returned it, reroll the running reroll
 -- { state = "pending"|"ok"|"failed", data, reason }.
 local _contract
+-- talents: { step = "save"|"sync"|"done", t, layout, tiers, max_points, added, saved, failure }; tiers
+-- are the class tree's nodes by widget name with their tier, as the talent builder keeps them.
+local _talents
 -- mission_end=run_through
 local MainPathQueries
 local PlayerMovement
@@ -165,8 +176,8 @@ local _flow_end_logged
 -- SoloPlay mission is started from the hub.
 local _hub_phase
 local _hub_reached_t
--- stop_at=hub checks once the hub is reached: "journey", "wallet", "contracts", "next_view", "open",
--- "shown"
+-- stop_at=hub checks once the hub is reached: "journey", "wallet", "talents", "contracts", "next_view",
+-- "open", "shown"
 local _hub_step
 local _hub_step_t
 local _hub_failure -- the first failed hub check, the run's quit reason after "failed: "
@@ -1063,6 +1074,45 @@ local function _report_mission_loadout()
 		item and item.gear_id == _equip.gear_id and "" or " mismatch"))
 end
 
+local function _count_keys(map)
+	local n = 0
+	for _ in pairs(map) do
+		n = n + 1
+	end
+	return n
+end
+
+local function _same_tiers(a, b)
+	for name, tier in pairs(a) do
+		if b[name] ~= tier then
+			return false
+		end
+	end
+	return _count_keys(a) == _count_keys(b)
+end
+
+-- The class tree's nodes of a profile as the talent builder reads them without a preset
+-- (talent_builder_view.lua:113-124: profile.selected_nodes by layout node; filled from the
+-- character's vocation.talents, profile_utils.lua:36-48,651-710).
+local function _profile_tiers(profile)
+	return require(TALENT_LAYOUT_PARSER_PATH).filter_layout_talents(profile, "talent_layout_file_path",
+		profile.selected_nodes or {})
+end
+
+-- talents: the class tree's nodes of the local player's profile in the mission, as the talent
+-- builder reads them, against the saved ones.
+local function _report_mission_talents()
+	if not (_talents and _talents.saved) then
+		return
+	end
+
+	local profile = Managers.player:local_player(1):profile()
+	local shown = _profile_tiers(profile)
+	_log(string.format("mission talents points=%d/%s nodes=%d%s",
+		require(TALENT_LAYOUT_PARSER_PATH).node_points_spent(_talents.layout, shown), tostring(profile.talent_points),
+		_count_keys(shown), _same_tiers(shown, _talents.tiers) and "" or " mismatch"))
+end
+
 -- The local player's companion once per mission: CompanionSpawnerExtension.should_have_companion
 -- and companion_units (companion_spawner_extension.lua:295-333). The companion can spawn a few
 -- frames after the player, so the line waits until one has spawned or COMPANION_WAIT_S passed. A
@@ -1827,6 +1877,160 @@ local function _run_contracts()
 	return contract.step == "done"
 end
 
+local function _talents_failed(reason)
+	_talents.step, _talents.failure = "done", "talents failed (" .. reason .. ")"
+	_log(_talents.failure)
+end
+
+-- The talent builder on the operative's class tree, without its widgets: an instance of the view
+-- class (class.lua:58-108 copies the node builder base's functions into it) with the fields its node
+-- rules read: the layout (get_active_layout node_builder_view_base.lua:603-605), the tiers and the
+-- incompatible talents (:17-46; _refresh_all_nodes collects those, :536-550) and the player whose
+-- profile.talent_points are the points in player mode (talent_builder_view.lua:1378-1387). Its
+-- presentation (tooltips, render order, sounds, the base talent panel) is left out.
+local function _talent_builder(player, layout, tiers)
+	local widgets, widgets_by_name, incompatible = {}, {}, {}
+	for i, node in ipairs(layout.nodes) do
+		local widget = { name = node.widget_name, content = { node_data = node } }
+		widgets[i], widgets_by_name[node.widget_name] = widget, widget
+		local incompatible_talent = node.requirements and node.requirements.incompatible_talent
+		if incompatible_talent and incompatible_talent ~= "" then
+			incompatible[incompatible_talent] = true
+		end
+	end
+	local function skip() end
+	return setmetatable({ _active_layout = layout, _node_widget_tiers = tiers, _incompatible_talents = incompatible,
+		_player_mode = true, _preview_player = player, _is_own_player = true, _node_widgets = widgets,
+		_widgets_by_name = widgets_by_name, _setup_tooltip_info = skip, _increase_render_priority_of_node = skip,
+		_play_sound = skip, _update_base_talent_loadout_presentation = skip }, require(TALENT_BUILDER_VIEW_PATH))
+end
+
+-- The first node in layout order that a left press takes: never a start node
+-- (talent_builder_view.lua:1340-1357), below its tier cap and available
+-- (node_builder_view_base.lua:187-202; _node_availability_status :899-1011 checks the points left,
+-- exclusive groups, incompatible talents, parents and points spent). A node whose ability conflicts
+-- with a chosen one is left out: the view's press would remove the chosen one
+-- (talent_builder_view.lua:333-345,1495-1519), and no press here undoes an earlier one.
+local function _next_talent_widget(view)
+	local available = view.NODE_STATUS.available
+	for _, widget in ipairs(view._node_widgets) do
+		local node = widget.content.node_data
+		local tiers, max_tiers = view:_node_tiers_by_widget(widget)
+		if node.type ~= "start" and tiers < max_tiers and view:_node_availability_status(node) == available then
+			local conflict = false
+			for name in pairs(view._node_widget_tiers) do
+				conflict = conflict or view:_has_conflicting_abilities(widget, view._widgets_by_name[name])
+			end
+			if not conflict then
+				return widget
+			end
+		end
+	end
+end
+
+-- talents: spends the operative's talent points in the talent builder, as the inventory's talents
+-- tab shows it for the own operative, and saves them as the inventory does when it closes. The
+-- builder starts from the active profile preset's talents or the profile's
+-- (talent_builder_view.lua:94-140, validated by validate_talent_layouts). Presses go to the first
+-- node the builder allows until no point is left or no node allowed. The inventory saves only a
+-- valid selection (inventory_background_view.lua:781-800, is_talent_selection_valid) through
+-- TalentsService.set_talents_v2 (:2731-2758; talents_service.lua:36-54 packs the tiers, saves them
+-- with Characters.set_talents_v2 characters.lua:171-176 and has the profile synced), with the
+-- preset's specialization talents when a preset is active (:2178-2209), and writes the active
+-- preset (:2620-2676).
+local function _start_talents()
+	local talents = { step = "save", t = _clock }
+	_talents = talents
+	local player = Managers.player:local_player(1)
+	local profile = player:profile()
+	local archetype = profile.archetype
+	local layout_path = archetype.talent_layout_file_path
+	if not layout_path then
+		return _talents_failed("no talent layout for " .. tostring(archetype.name))
+	end
+	local TalentLayoutParser = require(TALENT_LAYOUT_PARSER_PATH)
+	local ProfileUtils = require(PROFILE_UTILS_PATH)
+	local layout = require(layout_path)
+	local preset_id = ProfileUtils.get_active_profile_preset_id()
+	local preset = preset_id and ProfileUtils.get_profile_preset(preset_id)
+	local tiers = preset
+		and TalentLayoutParser.filter_layout_talents(profile, "talent_layout_file_path", preset.talents or {})
+		or _profile_tiers(profile)
+	TalentLayoutParser.validate_talent_layouts(tiers, { layout }, true)
+	local view = _talent_builder(player, layout, tiers)
+	local max_points = view:_max_layout_points()
+	talents.layout, talents.tiers, talents.max_points = layout, tiers, max_points
+	_log(string.format("talents before points=%d/%d nodes=%d", view:_node_points_spent(), max_points, _count_keys(tiers)))
+
+	local added = 0
+	while view:_points_available() > 0 do
+		local widget = _next_talent_widget(view)
+		if not widget then
+			break
+		end
+		local tier = tiers[widget.name]
+		view:_on_node_widget_left_pressed(widget)
+		if tiers[widget.name] == tier then
+			return _talents_failed("view refused " .. tostring(widget.content.node_data.talent))
+		end
+		added = added + 1
+	end
+	talents.added = added
+	if added == 0 then
+		local left = view:_points_available()
+		return _talents_failed(left > 0 and string.format("no node allowed with %d points left", left)
+			or string.format("no points left, spent %d of %d", view:_node_points_spent(), max_points))
+	elseif not TalentLayoutParser.is_talent_selection_valid(profile, "talent_layout_file_path", tiers) then
+		return _talents_failed("view refused the selection")
+	end
+
+	local specialization
+	local specialization_path = preset and archetype.specialization_talent_layout_file_path
+	if specialization_path then
+		local specialization_layout = require(specialization_path)
+		local specialization_tiers = TalentLayoutParser.filter_layout_talents(profile,
+			"specialization_talent_layout_file_path", preset.talents or {})
+		TalentLayoutParser.validate_talent_layouts(specialization_tiers, { specialization_layout }, true)
+		specialization = { layout = specialization_layout, node_tiers = specialization_tiers }
+	end
+	Managers.data_service.talents:set_talents_v2(player, { layout = layout, node_tiers = tiers }, specialization)
+		:next(function()
+			if preset then
+				local all = TalentLayoutParser.filter_layout_talents(profile, "specialization_talent_layout_file_path",
+					preset.talents or {})
+				TalentLayoutParser.filter_layout_talents(profile, "talent_layout_file_path", tiers, all)
+				ProfileUtils.save_talent_nodes_for_profile_preset(preset_id, all, TalentLayoutParser.talents_version(profile))
+			end
+			talents.step, talents.t = "sync", _clock
+		end):catch(function(error)
+			_talents_failed("save failed (" .. _short_reason(error) .. ")")
+		end)
+end
+
+-- After the save the profile has to show the saved talents, read as the builder reads them; the
+-- mission loads the operative's profile from the same character data. True once done;
+-- _talents.failure is the hub failure, if any.
+local function _run_talents()
+	local talents = _talents
+	if not talents then
+		_start_talents()
+		return false
+	elseif talents.step == "sync" then
+		local profile = Managers.player:local_player(1):profile()
+		local shown = _profile_tiers(profile)
+		local points = require(TALENT_LAYOUT_PARSER_PATH).node_points_spent(talents.layout, talents.tiers)
+		if _same_tiers(shown, talents.tiers) then
+			talents.step, talents.saved = "done", true
+			_log(string.format("talents saved points=%d/%d nodes=%d added=%d", points, talents.max_points,
+				_count_keys(talents.tiers), talents.added))
+		elseif _clock - talents.t >= TALENT_SYNC_WAIT_S then
+			_talents_failed(string.format("profile shows nodes=%d after %d s, saved nodes=%d points=%d",
+				_count_keys(shown), TALENT_SYNC_WAIT_S, _count_keys(talents.tiers), points))
+		end
+	end
+	return talents.step == "done"
+end
+
 local function _run_hub()
 	if _hub_phase == "launching" then
 		if _game_mode_name() == "hub" and _local_player_unit() then
@@ -1892,7 +2096,13 @@ local function _run_hub()
 			_hub_failure = _hub_failure or _blessing.failure
 		end
 
-		_hub_step = _plan.contracts and "contracts" or "next_view"
+		_hub_step = _plan.talents and "talents" or _plan.contracts and "contracts" or "next_view"
+		return
+	elseif _hub_step == "talents" then
+		if _run_talents() then
+			_hub_failure = _hub_failure or _talents.failure
+			_hub_step = _plan.contracts and "contracts" or "next_view"
+		end
 		return
 	elseif _hub_step == "contracts" then
 		if _run_contracts() then
@@ -2076,6 +2286,7 @@ function mod.update(dt)
 		_mission_start_t = _clock
 		_log("mission started")
 		_report_mission_loadout()
+		_report_mission_talents()
 	else
 		_drive_menus()
 	end
@@ -2185,6 +2396,9 @@ if _plan then
 	-- The mastery view opens from the inventory, which the hub's run reaches.
 	elseif _plan.buy_blessing and not HUB_STOPS[_plan.stop_at] then
 		_plan_refusal = "buy_blessing needs stop_at=hub or hub_mission"
+	-- The talent builder opens from the inventory, which the hub's run reaches.
+	elseif _plan.talents and not HUB_STOPS[_plan.stop_at] then
+		_plan_refusal = "talents needs stop_at=hub or hub_mission"
 	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then

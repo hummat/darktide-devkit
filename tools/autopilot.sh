@@ -44,6 +44,10 @@ Usage: tools/autopilot.sh [options]
                          weapon mastery levels and buy the cheapest blessing rank of the first
                          mastery with points, through the game's mastery service as the mastery view
                          does. Needs --stop-at hub or hub_mission
+  --talents              in the hub, after the purchase step and before --contracts, spend the
+                         operative's talent points in the talent builder (the first node it
+                         allows, in its layout order) and save them as the inventory does.
+                         Needs --stop-at hub or hub_mission
   --contracts            in the hub, after the purchase step, open Melk's facility and its contracts
                          option as the player does (the game then fetches or creates the contract)
                          and log the contract's tasks. Needs --stop-at hub or hub_mission
@@ -101,6 +105,7 @@ buy_kind=""
 equip_bought=false
 craft=""
 buy_blessing=false
+talents=false
 contracts=false
 contract_reroll=""
 create_operative=""
@@ -121,7 +126,7 @@ die() {
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-operative | \
-		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --contracts | --contract-reroll | \
+		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --contracts | --contract-reroll | \
 		--create-operative | --missions | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
@@ -135,6 +140,7 @@ while [[ $# -gt 0 ]]; do
 	--equip-bought) equip_bought=true; shift ;;
 	--craft) craft="$2"; shift 2 ;;
 	--buy-blessing) buy_blessing=true; shift ;;
+	--talents) talents=true; shift ;;
 	--contracts) contracts=true; shift ;;
 	--contract-reroll) contract_reroll="$2"; shift 2 ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
@@ -189,6 +195,9 @@ fi
 # The mastery view is a hub view; the blessing purchase runs in the hub.
 [[ "$buy_blessing" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
 	die "--buy-blessing needs --stop-at hub or hub_mission"
+# The talent builder opens from the inventory; the talents step runs in the hub.
+[[ "$talents" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--talents needs --stop-at hub or hub_mission"
 # Melk is a hub facility; the contracts run in the hub after the purchase step.
 [[ "$contracts" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
 	die "--contracts needs --stop-at hub or hub_mission"
@@ -338,6 +347,7 @@ else
 		printf 'equip_bought=%s\n' "$equip_bought"
 		[[ -z "$craft" ]] || printf 'craft=%s\n' "$craft"
 		printf 'buy_blessing=%s\n' "$buy_blessing"
+		printf 'talents=%s\n' "$talents"
 		printf 'contracts=%s\n' "$contracts"
 		[[ -z "$contract_reroll" ]] || printf 'contract_reroll=%s\n' "$contract_reroll"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"

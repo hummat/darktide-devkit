@@ -71,6 +71,10 @@
 -- operations :452-508), Mastery.get_available_points/get_trait_cost/
 -- get_max_blessing_rarity_unlocked_level_by_points_spent/is_mastery_unlocked mastery.lua:636,559,188,750
 -- and the profile's archetype.name (mastery.lua:755-759).
+-- talents: TalentBuilderView node rules node_builder_view_base.lua:187-202,899-1062 and
+-- talent_builder_view.lua:1340-1387,1495-1519 (points are profile.talent_points in player mode),
+-- archetype layouts layouts/*_tree.lua, TalentsService.set_talents_v2 talents_service.lua:36-54 as the
+-- inventory saves (inventory_background_view.lua:2731-2758), profile.selected_nodes profile_utils.lua:36-48.
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
@@ -119,6 +123,14 @@ resets[#resets + 1] = function()
 end
 resets[#resets + 1] = function()
 	shop = { masteries = {}, claim = {}, costs = { 1, 2, 3, 4 }, calls = {}, refuse = false }
+end
+-- talents: the operative's talent points and class tree nodes (profile.selected_nodes), the nodes
+-- the builder's presses took in order, saves, whether the builder refuses a press or the selection,
+-- a save rejection and whether the saved talents reach the profile.
+local sage
+resets[#resets + 1] = function()
+	sage = { points = 0, nodes = {}, pressed = {}, saves = {}, refuse = false, invalid = false, save_error = nil,
+		no_sync = false }
 end
 
 -- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
@@ -482,6 +494,92 @@ local function crafting_operation(method)
 		return settled(true, { items = { table.remove(forge.results, 1) } })
 	end
 end
+-- talents: a class tree like the archetype layouts (layouts/*_tree.lua: a start node with cost 0,
+-- nodes of cost 1 and max_points 1, parents, requirements.exclusive_group, ability nodes with a
+-- target_slot), in this layout order: start s, d and e on the same ability slot, a and b in one
+-- exclusive group, c below a.
+local TALENT_TREE = "test/talent_tree"
+local function talent_node(name, node_type, parents, group, slot)
+	return { widget_name = name, type = node_type, talent = "talent_" .. name, cost = node_type == "start" and 0 or 1,
+		max_points = 1, parents = parents, target_slot = slot, requirements = { exclusive_group = group } }
+end
+package.preload[TALENT_TREE] = function()
+	return { version = 1, nodes = { talent_node("s", "start", {}), talent_node("d", "ability", { "s" }, nil, "slot_x"),
+		talent_node("e", "ability", { "s" }, nil, "slot_x"), talent_node("a", "default", { "s" }, "g1"),
+		talent_node("b", "default", { "s" }, "g1"), talent_node("c", "default", { "a" }) } }
+end
+-- The talent builder's node rules in short (node_builder_view_base.lua:187-202,899-1062;
+-- talent_builder_view.lua:1378-1387,1495-1519): points from profile.talent_points, a node is available
+-- when the points cover it, no other node of its exclusive group is taken and a parent is the start
+-- or taken; two nodes on one ability slot conflict.
+package.preload["scripts/ui/views/talent_builder_view/talent_builder_view"] = function()
+	local View = { NODE_STATUS = { locked = "locked", available = "available" } }
+	View.__index = View
+	function View:_node_by_name(name)
+		for _, node in ipairs(self._active_layout.nodes) do
+			if node.widget_name == name then return node end
+		end
+	end
+	function View:_max_layout_points() return self._preview_player:profile().talent_points end
+	function View:_node_points_spent()
+		local spent = 0
+		for _, node in ipairs(self._active_layout.nodes) do
+			spent = spent + (self._node_widget_tiers[node.widget_name] or 0) * node.cost
+		end
+		return spent
+	end
+	function View:_points_available() return self:_max_layout_points() - self:_node_points_spent() end
+	function View:_node_tiers_by_widget(widget)
+		return self._node_widget_tiers[widget.name] or 0, widget.content.node_data.max_points
+	end
+	function View:_node_availability_status(node)
+		local tiers, group = self._node_widget_tiers, node.requirements.exclusive_group
+		for _, other in ipairs(self._active_layout.nodes) do
+			if group and other ~= node and other.requirements.exclusive_group == group and tiers[other.widget_name] then
+				return "locked"
+			end
+		end
+		if self:_points_available() >= node.cost then
+			for _, parent in ipairs(node.parents) do
+				if self:_node_by_name(parent).type == "start" or tiers[parent] then return "available" end
+			end
+		end
+		return "locked"
+	end
+	function View._has_conflicting_abilities(_, widget, other)
+		local slot = widget.content.node_data.target_slot
+		return widget.name ~= other.name and slot ~= nil and slot == other.content.node_data.target_slot
+	end
+	function View:_on_node_widget_left_pressed(widget)
+		if sage.refuse then return end
+		sage.pressed[#sage.pressed + 1] = widget.name
+		self._node_widget_tiers[widget.name] = (self._node_widget_tiers[widget.name] or 0) + 1
+	end
+	return View
+end
+package.preload["scripts/ui/views/talent_builder_view/utilities/talent_layout_parser"] = function()
+	return {
+		filter_layout_talents = function(profile, _, selected_nodes, out)
+			out = out or {}
+			for _, node in ipairs(require(profile.archetype.talent_layout_file_path).nodes) do
+				out[node.widget_name] = selected_nodes[node.widget_name]
+			end
+			return out
+		end,
+		validate_talent_layouts = function() end,
+		is_talent_selection_valid = function() return not sage.invalid end,
+		node_points_spent = function(layout, selected_nodes)
+			local spent = 0
+			for _, node in ipairs(layout.nodes) do
+				spent = spent + (selected_nodes[node.widget_name] or 0) * node.cost
+			end
+			return spent
+		end,
+	}
+end
+package.preload["scripts/utilities/profile_utils"] = function()
+	return { get_active_profile_preset_id = function() return nil end }
+end
 Managers = {
 	time = {
 		delta_time = function(_, timer) return timer == "gameplay" and 1 or nil end,
@@ -516,7 +614,8 @@ Managers = {
 			return {
 				player_unit = player_unit,
 				profile = function()
-					return { current_level = 12, archetype = { name = "veteran" }, loadout = equipping.loadout }
+					return { current_level = 12, archetype = { name = "veteran", talent_layout_file_path = TALENT_TREE },
+						loadout = equipping.loadout, talent_points = sage.points, selected_nodes = sage.nodes }
 				end,
 				character_id = function() return "char-1" end,
 				peer_id = function() return "peer-1" end,
@@ -639,6 +738,15 @@ Managers = {
 				return settled(true, {})
 			end,
 		},
+		talents = { set_talents_v2 = function(_, _, talent_info, specialization_talent_info)
+			sage.saves[#sage.saves + 1] = { info = talent_info, specialization = specialization_talent_info }
+			if sage.save_error then return settled(false, sage.save_error) end
+			if not sage.no_sync then
+				sage.nodes = {}
+				for name, tier in pairs(talent_info.node_tiers) do sage.nodes[name] = tier end
+			end
+			return settled(true, {})
+		end },
 		profiles = { equip_items_in_slots = function(_, character_id, gear_ids, names)
 			equipping.calls[#equipping.calls + 1] = { character_id = character_id, gear_ids = gear_ids, names = names }
 			return equipping.promise or settled(true, {})
@@ -728,23 +836,23 @@ check(files[PLAN_PATH] == nil, "plan file not deleted")
 check(has_echo("autopilot: invalid timeout_s 'abc', using 1200"), "invalid number not reported")
 check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid choice not reported")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
-	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
+	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
 	"plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
 load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
-	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
+	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
 	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_operative=2\n")
-check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, select_operative=2, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
 	"select_operative not parsed")
 load("select_operative=0\n")
 check(has_echo("autopilot: invalid select_operative '0', using nil"), "invalid select_operative not reported")
 load("create_operative=ogryn\n")
-check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, contracts=false, create_operative=ogryn, missions=1)"),
+check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, contracts=false, create_operative=ogryn, missions=1)"),
 	"create_operative not parsed")
 load("missions=0\n")
 check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
@@ -1276,7 +1384,7 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 -- buy_offer=credits with stop_at=main_menu: buys the first active offer the credits cover, then quits
 -- once the purchase resolved and a second wallet echo shows the new balance.
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
 	"buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
@@ -1351,7 +1459,7 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 -- in its order (highest unlock level first), buys the first one the operative's level unlocks, the
 -- credits cover and that is active.
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
-check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, contracts=false, missions=1)"),
+check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, talents=false, contracts=false, missions=1)"),
 	"buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
@@ -1374,7 +1482,7 @@ check(#purchases == 0 and has_echo(
 
 -- equip_bought needs buy_offer: without it the plan is refused before anything runs.
 load("equip_bought=true\ntimeout_s=1000")
-check(has_echo("invulnerable=false, equip_bought=true, buy_blessing=false, contracts=false, missions=1)"), "equip_bought not parsed")
+check(has_echo("invulnerable=false, equip_bought=true, buy_blessing=false, talents=false, contracts=false, missions=1)"), "equip_bought not parsed")
 views.main_menu_view = true
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: equip_bought needs buy_offer)") and #equipping.calls == 0
@@ -1484,7 +1592,7 @@ end
 load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,add_expertise,replace_perk,replace_blessing\n"
 	.. "equip_bought=true\ntimeout_s=1000")
 check(has_echo("buy_offer=credits, equip_bought=true, craft=upgrade_rarity,add_expertise,replace_perk,replace_blessing, "
-	.. "buy_blessing=false, contracts=false, missions=1)"), "craft not parsed")
+	.. "buy_blessing=false, talents=false, contracts=false, missions=1)"), "craft not parsed")
 forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a), ["gear-2"] = { name = "other" } }
 forge.results = { crafted(2, 320, 20, perk_a, bless_a), crafted(2, 330, 30, perk_a, bless_a),
 	crafted(2, 335, 30, perk_b, bless_a), crafted(2, 335, 30, perk_b, bless_z) }
@@ -1782,6 +1890,54 @@ for plan, refusal in pairs({
 	check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"), "contracts plan not refused: " .. refusal)
 end
 
+-- talents with stop_at=hub: after the purchase step the builder takes, in layout order, the first
+-- node it allows until no point is left or no node is allowed, never a start node, a node whose
+-- exclusive group is taken or one whose ability slot conflicts with a taken node; the save has to
+-- reach the profile.
+local function run_talents(points, nodes)
+	load("stop_at=hub\ntalents=true\ntimeout_s=1000")
+	sage.points, sage.nodes = points, nodes or {}
+	journey_ready = true
+end
+run_talents(4)
+run_hub_visit()
+check(table.concat(sage.pressed, ",") == "d,a,c", "talent nodes not taken in layout order within the rules")
+local talent_save = sage.saves[1]
+check(#sage.saves == 1 and talent_save.info.layout == require(TALENT_TREE) and talent_save.specialization == nil
+	and talent_save.info.node_tiers.d == 1 and talent_save.info.node_tiers.a == 1 and talent_save.info.node_tiers.c == 1
+	and not talent_save.info.node_tiers.e and not talent_save.info.node_tiers.b, "talents not saved as chosen")
+check(echo_index("autopilot: talents before points=0/4 nodes=0")
+	and echo_index("autopilot: talents saved points=3/4 nodes=3 added=3")
+	and has_echo("autopilot: quitting (hub checks done)"), "talents hub run did not pass")
+run_talents(2, { a = 1 })
+run_hub_visit()
+check(table.concat(sage.pressed, ",") == "d" and has_echo("autopilot: talents before points=1/2 nodes=1")
+	and has_echo("autopilot: talents saved points=2/2 nodes=2 added=1"), "talents not added to the profile's")
+
+-- Nothing to spend, a refused press or selection, a rejected save and a save the profile never
+-- shows fail the run after the hub checks.
+for _, case in ipairs({
+	{ 1, { a = 1 }, nil, "no points left, spent 1 of 1" },
+	{ 5, { d = 1, a = 1, c = 1 }, nil, "no node allowed with 2 points left" },
+	{ 4, {}, "refuse", "view refused talent_d" },
+	{ 4, {}, "invalid", "view refused the selection" },
+	{ 4, {}, "save_error", "save failed (500)" },
+	{ 4, {}, "no_sync", "profile shows nodes=0 after 10 s, saved nodes=3 points=3" },
+}) do
+	run_talents(case[1], case[2])
+	if case[3] then sage[case[3]] = case[3] == "save_error" and { code = 500 } or true end
+	run_hub_visit()
+	run(20) -- the profile wait takes 10 s before the facility views
+	local saves = (case[3] == "save_error" or case[3] == "no_sync") and 1 or 0
+	check(#sage.saves == saves and has_echo("autopilot: talents failed (" .. case[4] .. ")")
+		and has_echo("autopilot: quitting (failed: talents failed (" .. case[4] .. "))"), "talents not failed: " .. case[4])
+end
+load("talents=true\ntimeout_s=1000")
+views.main_menu_view = true
+run(1)
+check(quits == 1 and has_echo("autopilot: quitting (failed: talents needs stop_at=hub or hub_mission)"),
+	"talents outside the hub not refused")
+
 -- buy_blessing with stop_at=hub: after the wallet echo the masteries are claimed and read again;
 -- the first unlocked mastery by pattern id with points gets the blessing rank that costs the
 -- fewest points, of the blessings with a master item, past the highest bought rank.
@@ -1806,7 +1962,7 @@ local function blessing_masteries()
 		w4_p1 = { points = 5, traits = {} } }
 end
 run_blessing(blessing_masteries(), { w3_p1 = 3 })
-check(has_echo("buy_blessing=true, contracts=false"), "buy_blessing not parsed")
+check(has_echo("buy_blessing=true, talents=false, contracts=false"), "buy_blessing not parsed")
 check(table.concat(shop.calls, ",") == "get_all_masteries_by_archetype veteran,check_and_claim_all_masteries_levels,"
 	.. "get_all_masteries_by_archetype veteran,purchase_traits w3_p1 1 bless_c 1 4,get_mastery_by_pattern w3_p1",
 	"blessing not bought as the mastery view does: " .. table.concat(shop.calls, ","))
