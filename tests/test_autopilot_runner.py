@@ -47,6 +47,9 @@ class RunnerOptionTest(unittest.TestCase):
     def test_unknown_after_end(self):
         self.assertIn("--after-end takes quit, main_menu or hub", self.refused("--after-end", "mourningstar"))
 
+    def test_unknown_buy_offer(self):
+        self.assertIn("--buy-offer takes credits or armoury", self.refused("--buy-offer", "marks"))
+
 
 if __name__ == "__main__":
     unittest.main()

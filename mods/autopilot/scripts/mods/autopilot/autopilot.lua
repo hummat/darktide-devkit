@@ -59,7 +59,7 @@ local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
 	mission_end = { quit = true, complete = true, run_through = true },
 	after_end = { quit = true, main_menu = true, hub = true },
-	buy_offer = { credits = true }, -- no default: unset buys nothing
+	buy_offer = { credits = true, armoury = true }, -- no default: unset buys nothing
 	-- No default: unset creates nothing. Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22
 	-- names each archetype after its settings file).
 	create_operative = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
@@ -370,10 +370,60 @@ local function _state_report_done()
 	return true
 end
 
--- Buys the first active credits offer of the personal credits store that the credits balance
--- covers, as the vendor's purchase button does (vendor_view_base.lua:100-118: price is
--- discounted_price or amount, state "active"). get_credits_store (store_service.lua:229-231) and
--- purchase_item (:288-307, wallet by price type, then Offer.make_purchase, offer.lua:54-95).
+-- The weapon unlock level of a weapon for an archetype, found as Brunt's armoury view finds it
+-- (credits_goods_vendor_view.lua:214-230; WeaponUnlockSettings[archetype][level] is the list of
+-- weapon names unlocked at that level, weapon_unlock_settings.lua:14-25). Nil when not on the list.
+local function _weapon_unlock_level(unlocks, weapon_name)
+	for level, weapon_names in ipairs(unlocks) do
+		for _, name in ipairs(weapon_names) do
+			if name == weapon_name then
+				return level
+			end
+		end
+	end
+end
+
+-- The armoury offers in the order the armoury view shows them (_convert_offers_to_layout_entries,
+-- credits_goods_vendor_view.lua:187-253): item_instance offers whose weapon
+-- (description.lootChoices[1], MasterItems.get_item master_items.lua:489) is on the archetype's
+-- unlock list, each put first, then sorted by unlock level, highest first. The view's table.sort is
+-- not stable; equal levels keep the inserted order here.
+local function _armoury_entries(offers, archetype_name)
+	local MasterItems = require("scripts/backend/master_items")
+	local unlocks = require("scripts/settings/weapon_unlock/weapon_unlock_settings")[archetype_name] or {}
+	local entries = {}
+	for i, offer in ipairs(offers) do
+		if offer.sku.category == "item_instance" then
+			local master_item = MasterItems.get_item(offer.description.lootChoices[1])
+			local level = master_item and _weapon_unlock_level(unlocks, master_item.name)
+			if level then
+				table.insert(entries, 1, { index = i, offer = offer, level = level, weapon = master_item.name })
+			end
+		end
+	end
+	for position, entry in ipairs(entries) do
+		entry.position = position
+	end
+	table.sort(entries, function(a, b)
+		if a.level ~= b.level then
+			return a.level > b.level
+		end
+		return a.position < b.position
+	end)
+	return entries
+end
+
+-- Buys the first offer the vendor's purchase button allows (vendor_view_base.lua:100-118: price is
+-- discounted_price or amount, the credits cover it, state "active"); purchase_item
+-- (store_service.lua:288-307: wallet by price type, then Offer.make_purchase, offer.lua:54-95).
+-- buy_offer=credits takes the personal credits store (get_credits_store, store_service.lua:229-231)
+-- in its order. buy_offer=armoury takes Brunt's armoury (get_credits_goods_store, :233-235, the
+-- store the armoury view fetches, credits_goods_vendor_view.lua:149-153) in the view's order, and
+-- only weapons the operative's level unlocks, as the view's purchase button
+-- (credits_goods_vendor_view.lua:417-431, item_blueprints.lua:1462-1470: profile.current_level,
+-- base_view.lua:294-300). Both stores belong to the local player's archetype
+-- (store_service.lua:178-186); the main menu sets the selected operative's profile on that player
+-- (state_main_menu.lua:11-16,222-229), the hub's player is the operative.
 local function _start_purchase()
 	local purchase = { state = "pending" }
 	_purchase = purchase
@@ -382,21 +432,53 @@ local function _start_purchase()
 		purchase.state, purchase.reason = "failed", "credits balance unknown"
 		return
 	end
+	local armoury = _plan.buy_offer == "armoury"
+	local local_player = Managers.player:local_player(1)
+	local profile = local_player and local_player:profile()
+	if armoury and not (profile and profile.archetype and profile.current_level) then
+		purchase.state, purchase.reason = "failed", "operative profile unknown"
+		return
+	end
+
+	local function affordable(offer)
+		local price = offer.price.amount
+		local amount = price.discounted_price or price.amount
+		return offer.state == "active" and price.type == "credits" and amount <= credits and amount
+	end
 
 	local store = Managers.data_service.store
-	store:get_credits_store():next(function(catalogue)
+	local catalogue_promise = armoury and store:get_credits_goods_store() or store:get_credits_store()
+	catalogue_promise:next(function(catalogue)
 		local offers = catalogue and catalogue.offers or {}
-		for i, offer in ipairs(offers) do
-			local price = offer.price.amount
-			local amount = price.discounted_price or price.amount
-			if offer.state == "active" and price.type == "credits" and amount <= credits then
-				purchase.text = string.format("offer %d of %d price=%d credits", i, #offers, amount)
-				return store:purchase_item(offer):next(function(result)
-					purchase.state, purchase.items = "bought", #result.items
-				end)
+		local chosen, text
+		if armoury then
+			for _, entry in ipairs(_armoury_entries(offers, profile.archetype.name)) do
+				local amount = entry.level <= profile.current_level and affordable(entry.offer)
+				if amount then
+					chosen = entry.offer
+					text = string.format("armoury offer %d of %d price=%d credits weapon=%s", entry.index, #offers,
+						amount, entry.weapon)
+					break
+				end
+			end
+		else
+			for i, offer in ipairs(offers) do
+				local amount = affordable(offer)
+				if amount then
+					chosen, text = offer, string.format("offer %d of %d price=%d credits", i, #offers, amount)
+					break
+				end
 			end
 		end
-		purchase.state, purchase.reason = "failed", string.format("no affordable active offer of %d", #offers)
+		if not chosen then
+			purchase.state, purchase.reason = "failed", string.format("no affordable active %soffer of %d",
+				armoury and "unlocked armoury " or "", #offers)
+			return
+		end
+		purchase.text = text
+		return store:purchase_item(chosen):next(function(result)
+			purchase.state, purchase.items = "bought", #result.items
+		end)
 	end):catch(function(error)
 		purchase.state, purchase.reason = "failed", _short_reason(error)
 	end)

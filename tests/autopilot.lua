@@ -18,7 +18,9 @@
 -- Attack.execute attack.lua:45 (called as in player_manager_testify.lua:172-181),
 -- MainMenuView._character_list_widgets/_selected_character_list_index/_on_character_widget_selected
 -- main_menu_view.lua:893-983,495, AccountService.set_selected_character_id account_service.lua:218,
--- StoreService.combined_wallets/get_credits_store/purchase_item store_service.lua:366,229,288,
+-- StoreService.combined_wallets/get_credits_store/get_credits_goods_store/purchase_item
+-- store_service.lua:366,229,233,288, MasterItems.get_item master_items.lua:489,
+-- WeaponUnlockSettings weapon_unlock_settings.lua:14-25,
 -- wallets:by_type store_service.lua:339-364, GearService.fetch_gear gear_service.lua:57,
 -- GameplayStateRun.update/_gameplay_timer_registered and Managers.time:delta_time("gameplay")
 -- gameplay_state_run.lua:77,89-91, PickupSystem._spawned_pickups/despawn_pickup/get_collected_materials
@@ -47,7 +49,7 @@ local title_state, game_mode_name, player_unit, completions, solo_play_starts, s
 local end_conditions, unkillable, teleports, path_total, objective_system, mechanism_calls
 local kills, menu_view, selections, writes, selection_promise
 local bots, protected, bot_teleports, char_states, disabling, assisted, outcome
-local wallet_amounts, wallet_error, offers, purchases, purchase_promise
+local wallet_amounts, wallet_error, offers, armoury_offers, purchases, purchase_promise
 local pickup_system, picked_by, journey_ready, blocked, block_queries, opened, closed, vendor_activates
 local class_view, appearance_view, event_args
 
@@ -111,6 +113,15 @@ end
 
 local function credits_offer(state, amount)
 	return { state = state, price = { amount = { type = "credits", amount = amount } } }
+end
+
+-- A Brunt's armoury offer (credits_goods_vendor_view.lua:196-205): the weapon's master id is the
+-- first loot choice; the master item mock names it after the id.
+local function armoury_offer(state, amount, weapon, category)
+	local offer = credits_offer(state, amount)
+	offer.sku = { category = category or "item_instance" }
+	offer.description = { id = "random-item", lootChoices = { weapon } }
+	return offer
 end
 
 -- The main menu's operative list: three operatives "a", "b", "c", the given one selected.
@@ -331,6 +342,18 @@ package.preload["scripts/settings/player/player_progression_unlocks"] = function
 	return { contracts = "requisitorium", cosmetics_vendor = "commissary", crafting = "omnissiah",
 		credits_vendor = "armoury" }
 end
+package.preload["scripts/backend/master_items"] = function()
+	return { get_item = function(id) return id ~= "unknown" and { name = id } or nil end }
+end
+-- Veteran unlocks: w1 at level 1, w3 at 3, w4 at 4, w20 at 20 (the test operative is level 12).
+package.preload["scripts/settings/weapon_unlock/weapon_unlock_settings"] = function()
+	local veteran = {}
+	for level = 1, 20 do
+		veteran[level] = {}
+	end
+	veteran[1], veteran[3], veteran[4], veteran[20] = { "w1" }, { "w3" }, { "w4" }, { "w20" }
+	return { veteran = veteran }
+end
 Managers = {
 	time = {
 		delta_time = function(_, timer) return timer == "gameplay" and 1 or nil end,
@@ -360,7 +383,9 @@ Managers = {
 	end },
 	player = {
 		local_player = function()
-			return { player_unit = player_unit, profile = function() return { current_level = 12 } end }
+			return { player_unit = player_unit, profile = function()
+				return { current_level = 12, archetype = { name = "veteran" } }
+			end }
 		end,
 		players = function()
 			local players = { {
@@ -398,6 +423,7 @@ Managers = {
 				end })
 			end,
 			get_credits_store = function() return settled(true, { offers = offers }) end,
+			get_credits_goods_store = function() return settled(true, { offers = armoury_offers }) end,
 			purchase_item = function(_, offer)
 				purchases[#purchases + 1] = offer
 				if purchase_promise then return purchase_promise end
@@ -433,7 +459,7 @@ local function load(plan_text)
 	char_states, disabling, assisted, HEALTH_ALIVE = {}, {}, {}, {}
 	selection_promise = pending()
 	wallet_amounts, wallet_error = { credits = 1000, marks = 50, plasteel = 7 }, nil
-	offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, nil
+	offers, armoury_offers, purchases, purchase_promise = { credits_offer("active", 300) }, {}, {}, nil
 	pickup_system, picked_by = new_pickup_system({}), {}
 	journey_ready, blocked, block_queries, opened, closed, vendor_activates = false, {}, {}, {}, {}, true
 	objective_system = new_objective_system()
@@ -1002,6 +1028,30 @@ check(#purchases == 1 and solo_play_starts == 0, "SoloPlay started before the pu
 purchase_promise.on_done({ items = { {} } })
 run(3)
 check(solo_play_starts == 1, "SoloPlay not started after the purchase")
+
+-- buy_offer=armoury: of the offers the armoury view shows (weapons on the archetype's unlock list),
+-- in its order (highest unlock level first), buys the first one the operative's level unlocks, the
+-- credits cover and that is active.
+load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
+check(has_echo("invulnerable=false, buy_offer=armoury)"), "buy_offer=armoury not parsed")
+armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
+	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
+	armoury_offer("active", 10, "w1", "currency"), armoury_offer("completed", 10, "w4") }
+views.main_menu_view = true
+run(8)
+check(#purchases == 1 and purchases[1] == armoury_offers[3], "bought an armoury offer the view would not allow first")
+local armoury_bought = echo_index("autopilot: bought armoury offer 3 of 7 price=200 credits weapon=w3; items=1")
+local armoury_balance = echo_index("autopilot: wallet credits=800 marks=50 plasteel=7 diamantine=?")
+check(armoury_bought and armoury_balance and armoury_bought < armoury_balance, "armoury purchase not reported")
+check(quits == 1 and has_echo("autopilot: quitting (reached main menu)"), "did not quit after the armoury purchase")
+
+load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
+armoury_offers = { armoury_offer("active", 10, "w20"), armoury_offer("active", 5000, "w1") }
+views.main_menu_view = true
+run(7)
+check(#purchases == 0 and has_echo(
+	"autopilot: quitting (failed: purchase failed (no affordable active unlocked armoury offer of 2))"),
+	"armoury without a buyable offer not a failure")
 
 -- create_operative with stop_at=hub: after the main menu's state echo the creator opens like the
 -- create button; the archetype is set at the class selection, the name once the appearance view

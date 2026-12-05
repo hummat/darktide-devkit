@@ -23,8 +23,11 @@ Usage: tools/autopilot.sh [options]
   --invulnerable         make the local player invulnerable once the mission has settled
   --select-operative N   select the Nth operative of the main menu list (from 1) before continuing;
                          with --stop-at main_menu, write the selection and quit once it resolved
-  --buy-offer credits    at the main menu, buy the first active credits-store offer the credits cover;
-                         the continue (or the --stop-at main_menu quit) waits for the purchase
+  --buy-offer X          at the main menu (in the hub with --stop-at hub or hub_mission), buy one
+                         offer with credits. credits: the first active credits-store offer they cover;
+                         armoury: the first Brunt's armoury weapon the armoury view would let the
+                         operative buy (unlocked at its level, credits cover it). The continue (or
+                         the --stop-at main_menu quit) waits for the purchase
   --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
                          zealot, psyker, ogryn, adamant, broker, cryptic) through the game's creator,
                          named Autopilot, prologue skipped; the game then selects it and goes to the
@@ -113,7 +116,8 @@ fi
 [[ "$after_end" != hub || "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
 	die "--after-end hub follows a mission; it needs --stop-at mission or hub_mission"
 [[ -z "$select_operative" || "$select_operative" =~ ^[1-9][0-9]*$ ]] || die "--select-operative takes a number from 1"
-[[ -z "$buy_offer" || "$buy_offer" == credits ]] || die "--buy-offer takes credits"
+[[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury ]] ||
+	die "--buy-offer takes credits or armoury"
 if [[ -n "$create_operative" ]]; then
 	[[ "$create_operative" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)$ ]] ||
 		die "--create-operative takes veteran, zealot, psyker, ogryn, adamant, broker or cryptic"
