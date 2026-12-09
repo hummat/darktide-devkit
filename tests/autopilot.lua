@@ -141,6 +141,11 @@ resets[#resets + 1] = function()
 	roster = { characters = { { id = "b", archetype = "veteran" }, { id = "c", archetype = "zealot" },
 		{ id = "a", archetype = "veteran" } } }
 end
+-- create_operative: archetypes the account does not own, and a rejection of the ownership check.
+local dlc
+resets[#resets + 1] = function()
+	dlc = { unowned = {}, error = nil }
+end
 
 -- claim_penances: the penances the backend lists a reward bundle for, the penance track's tier
 -- xpLimits, the account's state in the track, the claims made in order and the gear registered;
@@ -603,6 +608,14 @@ package.preload["scripts/ui/views/talent_builder_view/utilities/talent_layout_pa
 end
 package.preload["scripts/utilities/profile_utils"] = function()
 	return { get_active_profile_preset_id = function() return nil end }
+end
+-- DLCUtils.is_archetype_available (dlc_utils.lua:50-75): resolves { archetype, available }, rejects
+-- { archetype, error }.
+package.preload["scripts/utilities/dlc_utils"] = function()
+	return { is_archetype_available = function(archetype)
+		if dlc.error then return settled(false, { archetype = archetype, error = dlc.error }) end
+		return settled(true, { archetype = archetype, available = not dlc.unowned[archetype.name] })
+	end }
 end
 Managers = {
 	time = {
@@ -2177,7 +2190,7 @@ check(creating and state_echo and creating > state_echo, "creation not started a
 check(count(events, "event_create_new_character_start") == 1 and count(events, "event_state_main_menu_continue") == 0,
 	"creator not opened like the create button, or the main menu continued")
 views.main_menu_view, views.class_selection_view, class_view = false, true, { _character_create = creator }
-run(1)
+run(2)
 check(creator.archetype == "zealot" and events[#events] == "event_create_new_character_continue"
 	and #event_args[#events] == 0, "archetype not set before the class selection's continue")
 views.class_selection_view, views.character_appearance_view = false, true
@@ -2211,7 +2224,7 @@ creator = new_character_create()
 views.main_menu_view = true
 run(6)
 views.main_menu_view, views.class_selection_view, class_view = false, true, { _character_create = creator }
-run(1)
+run(2)
 views.class_selection_view, views.character_appearance_view, appearance_view = false, true, { _pages = {} }
 run(1)
 creator.done = true
@@ -2225,7 +2238,7 @@ creator = new_character_create()
 views.main_menu_view = true
 run(6)
 views.main_menu_view, views.class_selection_view, class_view = false, true, { _character_create = creator }
-run(1)
+run(2)
 views.class_selection_view, views.character_appearance_view, appearance_view = false, true, { _pages = {} }
 run(1)
 creator.done, creator.fail = true, true
@@ -2249,9 +2262,25 @@ check(quits == 1 and has_echo("autopilot: quitting (failed: operative creation f
 load("stop_at=hub\ncreate_operative=dauntless\ntimeout_s=1000")
 creator = new_character_create()
 views.class_selection_view, class_view = true, { _character_create = creator }
-run(2)
+run(3)
 check(has_echo("autopilot: creating operative archetype=dauntless") and creator.archetype == "dauntless"
 	and count(events, "event_create_new_character_start") == 0, "creator the game opened not used")
+
+-- An archetype the account does not own fails the creation before the archetype is set, where the
+-- class selection's continue would open the store; so does a rejected ownership check.
+for _, case in ipairs({
+	{ unowned = true, reason = "archetype dauntless not owned" },
+	{ error = { code = 503 }, reason = "ownership check failed (503)" },
+}) do
+	load("stop_at=hub\ncreate_operative=dauntless\ntimeout_s=1000")
+	dlc.unowned.dauntless, dlc.error = case.unowned, case.error
+	creator = new_character_create()
+	views.class_selection_view, class_view = true, { _character_create = creator }
+	run(3)
+	check(quits == 1 and has_echo("autopilot: quitting (failed: operative creation failed (" .. case.reason .. "))")
+		and creator.archetype == nil and count(events, "event_create_new_character_continue") == 0,
+		"unowned archetype not refused: " .. case.reason)
+end
 
 -- stop_at=mission cannot follow a creation: the run fails before creating.
 load("create_operative=veteran\ntimeout_s=1000")

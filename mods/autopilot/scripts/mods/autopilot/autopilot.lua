@@ -197,10 +197,13 @@ local _hub_views -- views the hub checks open in turn, the credits vendor first
 local _hub_view_index -- position in _hub_views of the view being opened or shown
 local _contracts_blocked -- contracts: the facility's block reason from the journey check
 local _materials_collected -- run_through: the level's material pickups were collected
--- create_operative: nil, then "class_selection", "appearance", "upload", "leaving", "done"
+-- create_operative: nil, then "class_selection", "ownership", "appearance", "upload", "leaving", "done"
 local _create_step
 local _create_step_t
 local _character_create -- the creator's CharacterCreate, read for the upload result
+-- create_operative: the archetype's ownership check, { state = "pending"|"owned"|"not_owned"|"failed",
+-- archetype, reason }
+local _ownership
 
 local function _log(message)
 	mod:echo("autopilot: " .. message)
@@ -1226,10 +1229,14 @@ end
 
 -- Walks the creator's views as their continue buttons do, setting the CharacterCreate state each
 -- view sets:
--- class_selection: the archetype, as ClassSelectionView._on_archetype_pressed does
---   (class_selection_view.lua:590-598, CharacterCreate.archetype_options/set_archetype
---   character_create.lua:1030,868-902; the view's CharacterCreate is its context's, :28); then
---   event_create_new_character_continue opens character_appearance_view (state_main_menu.lua:148-150,
+-- class_selection: picks the archetype as ClassSelectionView._on_archetype_pressed does
+--   (class_selection_view.lua:588-598, CharacterCreate.archetype_options character_create.lua:1084;
+--   the view's CharacterCreate is its context's, :28) and starts the view's ownership check,
+--   DLCUtils.is_archetype_available (:648, dlc_utils.lua:50-75). On Steam that asks Steam.is_subscribed
+--   for the archetype's DLC (dlc_manager.lua:82-118, account_manager_steam.lua:71-75).
+-- ownership: an archetype the account does not own fails the creation where the view's continue would
+--   open the store instead (:657-691). Otherwise the archetype is set (set_archetype character_create.lua:915)
+--   and event_create_new_character_continue opens character_appearance_view (state_main_menu.lua:148-150,
 --   :321-323, :400-427). The DLC reconciliation of the view's continue (:216-259) is skipped.
 -- appearance: the view randomizes appearance preset and personality and resets the backstory as it
 --   enters (character_appearance_view.lua:81-213; _pages and the cleared _character_create_promise
@@ -1261,8 +1268,27 @@ local function _run_create()
 			return
 		end
 
-		character_create:set_archetype(archetype)
-		_character_create = character_create
+		local ownership = { state = "pending", archetype = archetype }
+		_ownership, _character_create = ownership, character_create
+		require("scripts/utilities/dlc_utils").is_archetype_available(archetype):next(function(result)
+			ownership.state = result.available and "owned" or "not_owned"
+		end):catch(function(rejection)
+			ownership.state, ownership.reason = "failed", _short_reason(rejection.error)
+		end)
+		_next_create_step("ownership")
+	elseif _create_step == "ownership" then
+		if _ownership.state == "pending" then
+			_create_step_waiting("no ownership result")
+			return
+		elseif _ownership.state == "failed" then
+			_create_failed("ownership check failed (" .. _ownership.reason .. ")")
+			return
+		elseif _ownership.state == "not_owned" then
+			_create_failed("archetype " .. _plan.create_operative .. " not owned")
+			return
+		end
+
+		_character_create:set_archetype(_ownership.archetype)
 		_next_create_step("appearance")
 		Managers.event:trigger("event_create_new_character_continue")
 	elseif _create_step == "appearance" then
