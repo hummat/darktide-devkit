@@ -1641,7 +1641,8 @@ do
 	local MATERIAL_ORDER = { "plasteel", "diamantine" }
 	local Component, NavQueries, Pickups, MinigameSettings, HackDurations
 	-- flow and autopilot: objective names in the order they ended; materials: pickups by
-	-- "<type> <size>"; used: units the autopilot went to; pending: { unit, extension,
+	-- "<type> <size>"; used: units the autopilot went to, with the interaction type it went for (true
+	-- for a visit); pending: { unit, extension,
 	-- interaction_type, objective, t } the player stands at; zone: the capture zone held in;
 	-- scan_t, zone_t, holding: the last look, the last zone teleport and whether it held the player;
 	-- decode: the minigame being solved, { unit, minigame, minigame_type, objective, done_t }.
@@ -1808,7 +1809,9 @@ do
 	-- level's interactees (ExtensionSystemBase.unit_to_extension_map extension_system_base.lua:90)
 	-- with an OBJECTIVE_INTERACTIONS type within INTERACT_RADIUS_SQ (ANYWHERE types at any distance);
 	-- failing that, an objective unit without interaction, which the player visits once so that the
-	-- level's volumes around it see the player. Scannables are left to scan.
+	-- level's volumes around it see the player. Scannables are left to scan. A unit is skipped only
+	-- for the interaction it was used for: a placed decoder turns its setup_decoding into decoding
+	-- (decoder_device_extension.lua:161-185), which it offers once the event stalls it (:204-220,300-306).
 	local function choose(records, player_unit, position)
 		local interactor_extension = ScriptUnit.extension(player_unit, "interactor_system")
 		local best, best_distance, visit, visit_distance
@@ -1823,13 +1826,14 @@ do
 
 		for _, record in ipairs(records) do
 			for unit in pairs(record.objective:objective_units()) do
-				if not state.used[unit] then
-					local extension = ScriptUnit.has_extension(unit, "interactee_system")
+				local extension = ScriptUnit.has_extension(unit, "interactee_system")
+				local interaction_type = extension and extension:interaction_type()
+				if state.used[unit] ~= (interaction_type or true) then
 					if not extension then
 						if not ScriptUnit.has_extension(unit, "mission_objective_zone_scannable_system") then
 							consider(unit, nil, record)
 						end
-					elseif interactor_extension:can_interact(unit, extension:interaction_type()) then
+					elseif interactor_extension:can_interact(unit, interaction_type) then
 						consider(unit, extension, record)
 					end
 				end
@@ -1838,7 +1842,7 @@ do
 		local interactees = Managers.state.extension:system("interactee_system"):unit_to_extension_map()
 		for unit, extension in pairs(interactees) do
 			local interaction_type = extension:interaction_type()
-			if OBJECTIVE_INTERACTIONS[interaction_type] and not state.used[unit]
+			if OBJECTIVE_INTERACTIONS[interaction_type] and state.used[unit] ~= interaction_type
 				and (ANYWHERE[interaction_type]
 					or Vector3.distance_squared(Unit.world_position(unit, 1), position) <= INTERACT_RADIUS_SQ)
 				and interactor_extension:can_interact(unit, interaction_type) then
@@ -1944,7 +1948,7 @@ do
 
 		local objective_name = target.record.objective:name()
 		local interaction_type = target.extension and target.extension:interaction_type()
-		state.used[target.unit] = true
+		state.used[target.unit] = interaction_type or true
 		state.pending = { unit = target.unit, extension = target.extension, interaction_type = interaction_type,
 			objective = objective_name, t = _clock }
 		_log(interaction_type and string.format("going to %s for %s", interaction_type, objective_name)

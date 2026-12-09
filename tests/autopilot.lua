@@ -188,7 +188,8 @@ end
 -- records its world, whether the local player and the server use it, and its target.
 local interactor = {
 	can_interact = function(_, target, interaction_type)
-		return target.interactee ~= nil and target.interactee:interaction_type() == interaction_type
+		-- An interactee without an active interaction offers none (interactee_extension.lua:150-154).
+		return target.interactee ~= nil and interaction_type ~= nil and target.interactee:interaction_type() == interaction_type
 	end,
 	interaction = function(_, interaction_type)
 		return {
@@ -1482,6 +1483,30 @@ do
 	check(table.concat(device.calls, ",") == "set_up 45,start true true,stop true,on_stop"
 		and has_echo("autopilot: decode abandoned balance for goal_a") and not has_echo("decode solved"),
 		"open balance minigame not left to the stall push")
+
+	-- The decoder the autopilot set up is the same unit that stalls later: placing it turns its
+	-- setup_decoding into decoding (decoder_device_extension.lua:161-185), offered only once the event
+	-- interrupts the device (:204-220,300-306). Run decode1 skipped it as already used.
+	load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+	device = new_device("decode_symbols", true)
+	device.x, device.kind = 10, "setup_decoding"
+	device.interactee = new_interactee("setup_decoding", function() device.kind = nil end)
+	device.interactee.interaction_type = function() return device.kind end
+	scene.interactees = { [device] = device.interactee }
+	objective_system.definitions = { goal_a = { units = { [device] = true } } }
+	views.main_menu_view = true
+	run(6)
+	views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", { x = 0, y = 0, z = 0 }
+	run(1)
+	objective_system:start_mission_objective("goal_a")
+	run(51)
+	check(has_echo("autopilot: used setup_decoding for goal_a") and #device.calls == 0, "decoder not set up")
+	run(5)
+	check(not has_echo("going to decoding") and #device.calls == 0, "decoder decoded before the event stalled it")
+	device.kind = "decoding"
+	run(3)
+	check(has_echo("autopilot: going to decoding for goal_a") and device.calls[1] == "set_up 15",
+		"stalled decoder skipped because its setup was used")
 end
 
 -- run_through collects material pickups within 20 of the player as the path goes on, for the local
