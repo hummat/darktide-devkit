@@ -23,7 +23,7 @@ Usage: tools/autopilot.sh [options]
   --invulnerable         make the local player invulnerable once the mission has settled
   --select-archetype A[:K]
                          select the K-th operative (default 1) of archetype A (veteran, zealot,
-                         psyker, ogryn, adamant, broker, cryptic) in the order the backend lists
+                         psyker, ogryn, adamant, broker, cryptic, dauntless) in the order the backend lists
                          the characters, before continuing; with --stop-at main_menu, write the
                          selection and quit once it resolved
   --buy-offer X          at the main menu (in the hub with --stop-at hub or hub_mission), buy one
@@ -60,7 +60,7 @@ Usage: tools/autopilot.sh [options]
   --contract-reroll N    with --contracts, reroll the contract's first unfulfilled task N times
                          through the game's contracts service, as the view's reroll button does
   --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
-                         zealot, psyker, ogryn, adamant, broker, cryptic) through the game's creator,
+                         zealot, psyker, ogryn, adamant, broker, cryptic, dauntless) through the game's creator,
                          named Autopilot, prologue skipped; the game then selects it and goes to the
                          hub. Needs --stop-at main_menu (quit once it left the main menu), hub or
                          hub_mission; not with --select-archetype, nor --buy-offer at the main menu
@@ -98,6 +98,8 @@ PLAN_FILE="$GAME_DIR/binaries/devkit_autopilot.txt"
 LOAD_ORDER_FILE="$GAME_DIR/mods/mod_load_order.txt"
 MOD_LINK="$GAME_DIR/mods/autopilot"
 MOD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/mods/autopilot"
+# Archetype names, as the game's archetype_settings.lua lists them.
+ARCHETYPES="veteran|zealot|psyker|ogryn|adamant|broker|cryptic|dauntless"
 
 timeout=1200
 stop_at=mission
@@ -178,8 +180,8 @@ fi
 	die "--after-end takes quit, main_menu or hub"
 [[ "$after_end" != hub || "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
 	die "--after-end hub follows a mission; it needs --stop-at mission or hub_mission"
-[[ -z "$select_archetype" || "$select_archetype" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)(:[1-9][0-9]*)?$ ]] ||
-	die "--select-archetype takes ARCHETYPE or ARCHETYPE:K (veteran, zealot, psyker, ogryn, adamant, broker or cryptic; K from 1)"
+[[ -z "$select_archetype" || "$select_archetype" =~ ^($ARCHETYPES)(:[1-9][0-9]*)?$ ]] ||
+	die "--select-archetype takes ARCHETYPE or ARCHETYPE:K (${ARCHETYPES//|/, }; K from 1)"
 [[ "$missions" =~ ^[1-9][0-9]*$ ]] || die "--missions takes a number from 1"
 [[ "$missions" == 1 || ("$stop_at" == hub_mission && "$after_end" == hub && "$mission_end" != quit) ]] ||
 	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"
@@ -216,8 +218,8 @@ fi
 [[ -z "$contract_reroll" || "$contract_reroll" =~ ^[1-9][0-9]*$ ]] || die "--contract-reroll takes a number from 1"
 [[ -z "$contract_reroll" || "$contracts" == true ]] || die "--contract-reroll needs --contracts"
 if [[ -n "$create_operative" ]]; then
-	[[ "$create_operative" =~ ^(veteran|zealot|psyker|ogryn|adamant|broker|cryptic)$ ]] ||
-		die "--create-operative takes veteran, zealot, psyker, ogryn, adamant, broker or cryptic"
+	[[ "$create_operative" =~ ^($ARCHETYPES)$ ]] ||
+		die "--create-operative takes ${ARCHETYPES//|/, }"
 	# After the creation the game selects the new operative and leaves the main menu by itself, so
 	# nothing else can act at the main menu and no SoloPlay mission can start there.
 	[[ "$stop_at" != mission ]] || die "--create-operative needs --stop-at main_menu, hub or hub_mission"

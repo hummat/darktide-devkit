@@ -3,24 +3,26 @@
 -- is entered. The decompiled source holds only loc keys; the strings live in the game's string
 -- resources, which only the running game can read. Import with `npm run loc:apply -- <file>`.
 --
--- Darktide APIs (Aussiemon/Darktide-Source-Code e46b892):
+-- Darktide APIs (Aussiemon/Darktide-Source-Code 53cc427, game 1.14.1):
 -- - Localize(key): global installed by LocalizationManager.init
---   (scripts/managers/localization/localization_manager.lua:124). A key that no localizer knows
---   returns "<unlocalized \"key\": string not found>" (:227-231, :244-248); a key without the loc_
---   prefix returns the same marker with "missing 'loc_' prefix" (:250-255). Strings with {param}
---   placeholders log an error and substitute "param:undefined" when called without context
---   (:285-293), so those are written raw from LocalizationManager._lookup (:198-217).
--- - LocalizationManager.is_ready / language (:331, :327).
+--   (scripts/managers/localization/localization_manager.lua:125). A key that no localizer knows
+--   returns "<unlocalized \"key\": string not found>" (:235-243, :258-260); a key without the loc_
+--   prefix returns the same marker with "missing 'loc_' prefix" (:262-268). Since 1.14 every such
+--   key is also logged as an error when the manager is destroyed (:236-238, :149-154); localize()
+--   below asks _lookup first, so the dump adds none. Strings with {param} placeholders log an
+--   error and substitute "param:undefined" when called without context (:297-305), so those are
+--   written raw from LocalizationManager._lookup (:206-225).
+-- - LocalizationManager.is_ready / language (:343, :339).
 -- - MasterItems.get_cached / has_data / get_cached_version (scripts/backend/master_items.lua:446,
 --   :464, :452). StateMainMenu.on_enter reads MasterItems.get_cached()
 --   (scripts/game_states/game/state_main_menu.lua:29), so the catalog is loaded there; it is
---   fetched during sign-in by MasterItems.refresh (scripts/managers/data_service/services/account_service.lua:103).
+--   fetched during sign-in by MasterItems.refresh (scripts/managers/data_service/services/account_service.lua:102).
 -- - Weapon family / pattern / mark loc ids: item.weapon_*_display_name.loc_id, the fields
---   Items.weapon_lore_family_name and siblings read (scripts/utilities/items.lua:378-427).
+--   Items.weapon_lore_family_name and siblings read (scripts/utilities/items.lua:371-420).
 -- - ArchetypeTalents[archetype][talent] with display_name / description
 --   (scripts/settings/ability/archetype_talents/archetype_talents.lua:5-41).
 -- - Archetypes[name].archetype_name / archetype_title (scripts/settings/archetype/archetypes.lua:24,
---   e.g. scripts/settings/archetype/archetypes/cryptic_archetype.lua:18,22).
+--   e.g. scripts/settings/archetype/archetypes/cryptic_archetype.lua:19,23).
 -- - Version: APPLICATION_SETTINGS.game_version and content_revision or LOCAL_CONTENT_REVISION, as
 --   StateBoot prints them (scripts/game_states/state_boot.lua:12-13); BUILD_IDENTIFIER
 --   (scripts/game_states/boot/boot_state_set_globals.lua:26).
@@ -165,7 +167,7 @@ local function text_record(display_name_key, description_key)
 end
 
 -- Scalar format values, e.g. the stimm tier numeral behind "Spur {tier:%s}"
--- (talent_settings_broker.lua:28, cloned into ArchetypeTalents at broker_talents.lua:3195).
+-- (talent_settings_broker.lua:28, cloned into ArchetypeTalents at broker_talents.lua:3160).
 local function scalar_format_values(format_values)
 	if type(format_values) ~= "table" then
 		return nil

@@ -156,7 +156,7 @@ end
 -- upload's promise would (character_create.lua:1448-1463).
 local function new_character_create()
 	local archetypes = {}
-	for i, name in ipairs({ "veteran", "zealot", "psyker", "ogryn", "adamant", "broker", "cryptic" }) do
+	for i, name in ipairs({ "veteran", "zealot", "psyker", "ogryn", "adamant", "broker", "cryptic", "dauntless" }) do
 		archetypes[i] = { name = name }
 	end
 	return {
@@ -2246,11 +2246,11 @@ check(quits == 1 and has_echo("autopilot: quitting (failed: operative creation f
 
 -- Without any operative the game opens the creator by itself; the creation runs without the
 -- create button's event.
-load("stop_at=hub\ncreate_operative=cryptic\ntimeout_s=1000")
+load("stop_at=hub\ncreate_operative=dauntless\ntimeout_s=1000")
 creator = new_character_create()
 views.class_selection_view, class_view = true, { _character_create = creator }
 run(2)
-check(has_echo("autopilot: creating operative archetype=cryptic") and creator.archetype == "cryptic"
+check(has_echo("autopilot: creating operative archetype=dauntless") and creator.archetype == "dauntless"
 	and count(events, "event_create_new_character_start") == 0, "creator the game opened not used")
 
 -- stop_at=mission cannot follow a creation: the run fails before creating.

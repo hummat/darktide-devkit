@@ -63,10 +63,10 @@ local PLAN_KEYS = {
 local ACCOUNT_KEYS = { "buy_offer", "buy_blessing", "talents", "claim_penances", "contracts", "create_operative" }
 -- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
 local PLAN_COUNTS = { contract_reroll = true, missions = true }
--- Archetype names (archetype_settings.lua:3-20; archetypes.lua:6-22 names each archetype after its
+-- Archetype names (archetype_settings.lua:3-22; archetypes.lua:6-22 names each archetype after its
 -- settings file); a backend character's archetype is one of them (profiles_service.lua:47-51).
 local ARCHETYPE_NAMES = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
-	cryptic = true }
+	cryptic = true, dauntless = true }
 local PLAN_DEFAULTS = {
 	missions = 1,
 	timeout_s = 1200,

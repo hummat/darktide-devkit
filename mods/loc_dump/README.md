@@ -64,8 +64,9 @@ Remove the `loc_dump` line from `mod_load_order.txt` when done.
 
 ## Gaps
 
-What the current dump (game 1.13.0-b819406) does not name, or names awkwardly:
+What the current dump (game 1.14.0-b839638, content 143456) does not name, or names awkwardly:
 
 - `gadget_mission_reward_gear_instead_of_weapon_increase`: its display name is `++REDACTED++` dev text. HB keeps its old `ui_name` ("Curio Drop Chance"), which did not come from the game. Every other perk and curio trait is named from its description template.
 - `weapon_trait_ranged_increase_crit_chance`: named, but its template reads `Increase Ranged Critical Strike Chance by {crit_chance:%s}`, so the name is `Increase Ranged Critical Strike Chance by`.
-- Weapons `high_bot_autogun_killshot`, `high_bot_lasgun_killshot`, `needlepistol_p1_m3`, `ogryn_powermaul_p1_m2`, `ogryn_powermaul_p1_m3`: no catalog item. The `bot_*` weapons have items without English pattern/mark/family strings. `transonic_knife_p1_m1` and `transonic_sword_p1_m1` carry dev placeholder text.
+- Weapons `high_bot_autogun_killshot`, `high_bot_lasgun_killshot`, `needlepistol_p1_m3`, `ogryn_powermaul_p1_m2`, `ogryn_powermaul_p1_m3`: no catalog item. The `bot_*` weapons have items without English pattern/mark/family strings. `transonic_knife_p1_m1` and `transonic_sword_p1_m1` carry dev placeholder text (`P1` `M1` `*Transonic Knife`), and `combatsword_p4_m2` has its template code as pattern and mark (`P4` `M2` `Combat Sword`); HB leaves all three unnamed.
+- Sister Novitiate: the game names the talent `dauntless_ability_prayer` and both dummy ability pools (`dauntless_dummy_combat_ability_pool`, `dauntless_dummy_grenade_ability_pool`) `Shield of Aversion`, so HB leaves all three unnamed.
