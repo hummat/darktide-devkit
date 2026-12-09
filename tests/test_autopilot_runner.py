@@ -115,6 +115,25 @@ class RunnerOptionTest(unittest.TestCase):
         stderr = self.refused("--stop-at", "hub", "--contracts", "--contract-reroll", "0")
         self.assertIn("--contract-reroll takes a number from 1", stderr)
 
+    def test_board_circumstance_without_board_mission(self):
+        stderr = self.refused("--stop-at", "hub_mission", "--board-circumstance")
+        self.assertIn("--board-circumstance needs --board-mission", stderr)
+
+    def test_unknown_soloplay_mode(self):
+        self.assertIn("--soloplay-mode takes normal or expedition", self.refused("--soloplay-mode", "mortis"))
+
+    def test_expedition_with_board_mission(self):
+        stderr = self.refused("--stop-at", "hub_mission", "--soloplay-mode", "expedition", "--board-mission")
+        self.assertIn("--soloplay-mode expedition starts through SoloPlay", stderr)
+
+    def test_expedition_without_mission(self):
+        stderr = self.refused("--stop-at", "hub", "--soloplay-mode", "expedition")
+        self.assertIn("--soloplay-mode expedition needs --stop-at mission or hub_mission", stderr)
+
+    def test_expedition_run_through(self):
+        stderr = self.refused("--soloplay-mode", "expedition", "--mission-end", "run_through")
+        self.assertIn("--soloplay-mode expedition needs --mission-end quit or complete", stderr)
+
 
 class LogEndTest(unittest.TestCase):
     """A manual session passes only when the console log's last line is the engine's [Log end] and

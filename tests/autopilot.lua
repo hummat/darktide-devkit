@@ -86,6 +86,12 @@
 -- talent_builder_view.lua:1340-1387,1495-1519 (points are profile.talent_points in player mode),
 -- archetype layouts layouts/*_tree.lua, TalentsService.set_talents_v2 talents_service.lua:36-54 as the
 -- inventory saves (inventory_background_view.lua:2731-2758), profile.selected_nodes profile_utils.lua:36-48.
+-- Decoding: InteracteeExtension.can_interact interactee_extension.lua:137, MinigameExtension.minigame/
+-- minigame_type minigame_extension.lua:108,104, MinigameBase.start/set_state/stop/is_completed/
+-- automatic_minigame_set_up/automatic_minigame_on_stop/automatic_minigame_complete_manually
+-- minigame_base.lua:56,72,145,200,369-379, MinigameSettings.game_states minigame_settings.lua:6 and
+-- the skull's hacking_minigame_duration companion_servo_skull_settings.lua:31-38. soloplay_mode:
+-- SoloPlay's start_game(mode) (SoloPlay.lua:422).
 -- luacheck: globals CLASS HEALTH_ALIVE Vector3 Vector3Box package
 local SCRIPT = "mods/autopilot/scripts/mods/autopilot/autopilot.lua"
 local PLAN_PATH = "./devkit_autopilot.txt"
@@ -133,7 +139,8 @@ resets[#resets + 1] = function()
 	melk.background = { _button_widgets = { { content = { hotspot = { pressed_callback = press } } } } }
 end
 -- run_through objectives and the title's popups: the level's interactees by unit, the active zone
--- current_active_zone returns, the interaction steps in order, and UIManager's active popups.
+-- current_active_zone returns, the interaction steps in order, and UIManager's active popups;
+-- the local player's teleport heights and the main path's height; SoloPlay's started modes.
 -- buy_cosmetic: the cosmetics vendor (background view, whose two option buttons open its tab view
 -- on the character and on the weapon cosmetics store), the offers of each store, gear ids the tabs
 -- call owned, skin restrictions by master id, and the skin and trinket applications in order.
@@ -141,7 +148,7 @@ end
 local scene
 resets[#resets + 1] = function()
 	scene = { interactees = {}, zone = nil, used = {}, popups = {}, offers = { character = {}, weapon = {} }, owned = {},
-		restrictions = {}, applied = {}, back = 0 }
+		restrictions = {}, applied = {}, back = 0, heights = {}, path_z = 0, solo_modes = {} }
 	local function open_tab(store)
 		return function()
 			views.cosmetics_vendor_view = true
@@ -169,6 +176,7 @@ end
 local function new_interactee(interaction_type, on_success)
 	return {
 		interaction_type = function() return interaction_type end,
+		can_interact = function() return true end,
 		started = function() scene.used[#scene.used + 1] = "started" end,
 		stopped = function(_, result)
 			scene.used[#scene.used + 1] = "stopped " .. result
@@ -415,7 +423,10 @@ local mod = {
 }
 local KEPT_MOD_KEYS = { echo = true, hook = true, hook_safe = true, hook_require = true }
 local solo_play = {
-	start_game = function() solo_play_starts = solo_play_starts + 1 end,
+	start_game = function(mode)
+		solo_play_starts = solo_play_starts + 1
+		scene.solo_modes[#scene.solo_modes + 1] = mode
+	end,
 	can_start_game = function() return solo_play_can_start end,
 }
 get_mod = function(name)
@@ -432,7 +443,11 @@ Mods = { lua = {
 Application = { quit = function() quits = quits + 1 end }
 Unit = {
 	alive = function(unit) return unit ~= nil end,
-	world_position = function(unit) return unit end,
+	-- A unit placed nowhere stands at the origin.
+	world_position = function(unit)
+		unit.x, unit.y, unit.z = unit.x or 0, unit.y or 0, unit.z or 0
+		return unit
+	end,
 	get_data = function(unit, key) return unit[key] end,
 	world = function() return "world" end,
 }
@@ -451,6 +466,8 @@ ScriptUnit = {
 			return unit.companion_spawner -- the test's spawner on the unit, or none
 		elseif system == "interactee_system" or system == "mission_objective_zone_scannable_system" then
 			return unit.interactee -- the test's interactee on the unit; no scannables
+		elseif system == "minigame_system" then
+			return unit.minigame -- the test's minigame extension on the unit, or none
 		end
 		return {
 			set_invulnerable = function() end,
@@ -478,7 +495,7 @@ package.preload["scripts/utilities/main_path_queries"] = function()
 	return {
 		is_main_path_registered = function() return true end,
 		total_path_distance = function() return path_total end,
-		position_from_distance = function(distance) return { x = distance, y = 0, z = 0 } end,
+		position_from_distance = function(distance) return { x = distance, y = 0, z = scene.path_z } end,
 	}
 end
 -- The local player's unit moves to where it is teleported.
@@ -488,6 +505,7 @@ package.preload["scripts/utilities/player_movement"] = function()
 			bot_teleports[#bot_teleports + 1] = position
 		else
 			teleports[#teleports + 1] = position.x
+			scene.heights[#scene.heights + 1] = position.z
 			player.player_unit.x, player.player_unit.y, player.player_unit.z = position.x, position.y, position.z
 		end
 	end }
@@ -495,6 +513,13 @@ end
 -- No nav mesh: position_on_mesh gives the position as it is, in a new table.
 package.preload["scripts/utilities/nav_queries"] = function()
 	return { position_on_mesh = function(_, position) return { x = position.x, y = position.y, z = position.z } end }
+end
+-- The settings the decode solve reads (minigame_settings.lua:6, companion_servo_skull_settings.lua:31-38).
+package.preload["scripts/settings/minigame/minigame_settings"] = function()
+	return { game_states = { complete = "complete" } }
+end
+package.preload["scripts/settings/companion/companion_servo_skull_settings"] = function()
+	return { hacking_minigame_duration = { balance = 45, decode_symbols = 15, default = 15 } }
 end
 package.preload["scripts/utilities/component"] = function()
 	return { event = function(_, event) scene.used[#scene.used + 1] = event end }
@@ -1051,20 +1076,23 @@ check(has_echo("autopilot: invalid timeout_s 'abc', using 1200"), "invalid numbe
 check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid choice not reported")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
 	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"),
+	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"),
 	"plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
 load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
 	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"),
+	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"),
 	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_archetype=veteran:2\n")
 check(has_echo("invulnerable=false, select_archetype=veteran:2, equip_bought=false, buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"),
+	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"),
 	"select_archetype not parsed")
 for _, value in ipairs({ "veteran:0", "veteran:", "space_marine", "2" }) do
 	load("select_archetype=" .. value .. "\n")
@@ -1073,7 +1101,8 @@ for _, value in ipairs({ "veteran:0", "veteran:", "space_marine", "2" }) do
 end
 load("create_operative=ogryn\n")
 check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, create_operative=ogryn, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"),
+	.. "claim_penances=false, contracts=false, create_operative=ogryn, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"),
 	"create_operative not parsed")
 load("missions=0\n")
 check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
@@ -1146,7 +1175,8 @@ check(quits == 1 and has_echo("autopilot: quitting (failed: SoloPlay is not load
 load("duration_s=30\nmission_end=complete\nafter_end=main_menu\ntimeout_s=1000")
 views.main_menu_view = true
 run(6)
-check(solo_play_starts == 1, "SoloPlay mission not started")
+check(solo_play_starts == 1 and scene.solo_modes[1] == "normal"
+	and has_echo("autopilot: starting the SoloPlay mission from the main menu"), "SoloPlay mission not started")
 views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", {}
 run(1)
 check(has_echo("autopilot: mission started"), "mission start not detected")
@@ -1356,6 +1386,102 @@ check(has_echo("autopilot: mission ended by the level flow (won)") and completio
 	and has_echo("autopilot: objectives ended by the level flow: goal_a")
 	and has_echo("autopilot: objectives ended by the autopilot: none"), "objective summary wrong")
 
+-- run_through keeps the player's own height while the path point lies from 0.3 above to 1.5 below
+-- his feet, so he walks on the ground instead of being dropped 0.5 every frame; a point beyond that
+-- band (a step up, another floor) puts him onto it 0.5 up.
+load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+views.main_menu_view = true
+run(6)
+views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", { x = 0, y = 0, z = 0 }
+run(51)
+check(#scene.heights == 1 and scene.heights[1] == 0, "player lifted on level ground")
+player_unit.z = 0.2
+run(1)
+check(scene.heights[2] == 0.2, "player not kept at his height above a lower point")
+scene.path_z = 1
+run(1)
+check(scene.heights[3] == 1.5, "player not put onto a higher point")
+scene.path_z = 1.2
+run(1)
+check(scene.heights[4] == 1.5, "player not kept at his height just above the point")
+scene.path_z = -1
+run(1)
+check(scene.heights[5] == -0.5 and teleports[5] == 10, "player not put onto a point on a lower floor")
+
+-- run_through solves a stalled decoder's minigame as the cryptic's servo skull hacks it: the player
+-- goes to the device wherever it is, a second later the minigame is set up as automatic for the
+-- skull's time and started for the local player; once the time is up it is set complete, stopped as
+-- automatic, and the path waits meanwhile. A minigame that does not complete manually and stays
+-- open 30 s past its time is stopped and left to the stall push.
+do
+	local function new_device(minigame_type, manual)
+		local device = { x = 300, y = 0, z = 0, calls = {} }
+		local calls, completed = device.calls, false
+		local game = {
+			automatic_minigame_set_up = function(_, duration) calls[#calls + 1] = "set_up " .. duration end,
+			start = function(_, player, send_to_self_client)
+				calls[#calls + 1] = string.format("start %s %s", tostring(player.player_unit == player_unit),
+					tostring(send_to_self_client))
+			end,
+			automatic_minigame_complete_manually = function() return manual end,
+			set_state = function(_, state)
+				calls[#calls + 1] = "state " .. state
+				completed = state == "complete"
+			end,
+			is_completed = function() return completed end,
+			-- A solved device leaves its restart wait (decoder_device_extension.lua:300-306).
+			stop = function(_, is_automatic)
+				calls[#calls + 1] = "stop " .. tostring(is_automatic)
+				if completed then device.interactee = nil end
+			end,
+			automatic_minigame_on_stop = function() calls[#calls + 1] = "on_stop" end,
+		}
+		device.interactee = new_interactee("decoding")
+		device.minigame = { minigame_type = function() return minigame_type end, minigame = function() return game end }
+		scene.interactees = { [device] = device.interactee }
+		return device
+	end
+	local function to_decoder(minigame_type, manual)
+		load("duration_s=30\nmission_end=run_through\ntimeout_s=2000")
+		local device = new_device(minigame_type, manual)
+		objective_system.definitions = { goal_a = {} }
+		views.main_menu_view = true
+		run(6)
+		views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", { x = 0, y = 0, z = 0 }
+		run(1)
+		objective_system:start_mission_objective("goal_a")
+		run(50)
+		return device
+	end
+
+	local device = to_decoder("decode_symbols", true)
+	check(has_echo("autopilot: going to decoding for goal_a") and #teleports == 1 and teleports[1] == 300,
+		"player not taken to the stalled decoder")
+	run(1)
+	check(table.concat(device.calls, ",") == "set_up 15,start true true"
+		and has_echo("autopilot: decoding decode_symbols for goal_a (15 s)"), "minigame not started as the skull's hack")
+	run(14)
+	check(#device.calls == 2 and #teleports == 1 and not has_echo("decode solved"),
+		"minigame finished early, or the path went on while decoding")
+	run(1)
+	check(table.concat(device.calls, ",") == "set_up 15,start true true,state complete,stop true,on_stop"
+		and has_echo("autopilot: decode solved decode_symbols for goal_a"), "minigame not completed as the skull's hack")
+	run(1)
+	check(#teleports == 2, "path not resumed after the decode")
+	run(5)
+	check(#device.calls == 5 and #teleports == 7, "solved device decoded again")
+
+	device = to_decoder("balance", false)
+	run(1)
+	check(table.concat(device.calls, ",") == "set_up 45,start true true", "balance not started for the skull's time")
+	run(74)
+	check(#device.calls == 2 and not has_echo("decode abandoned"), "open balance minigame stopped early")
+	run(1)
+	check(table.concat(device.calls, ",") == "set_up 45,start true true,stop true,on_stop"
+		and has_echo("autopilot: decode abandoned balance for goal_a") and not has_echo("decode solved"),
+		"open balance minigame not left to the stall push")
+end
+
 -- run_through collects material pickups within 20 of the player as the path goes on, for the local
 -- player, leaves other pickups and far ones alone, and reports them by type and size at the end
 -- beside the mission's own count.
@@ -1557,7 +1683,8 @@ run(7)
 check(has_echo("autopilot: hub view inventory_background_view opened") and solo_play_starts == 0,
 	"mission started before the inventory closed")
 run(1)
-check(solo_play_starts == 1 and has_echo("autopilot: starting the SoloPlay mission from the hub") and quits == 0
+check(solo_play_starts == 1 and scene.solo_modes[1] == "normal" and quits == 0
+	and has_echo("autopilot: starting the SoloPlay mission from the hub")
 	and not has_echo("quitting (hub checks done)"), "SoloPlay mission not started from the hub")
 mod.on_game_state_changed("exit", "GameplayStateRun")
 mod.on_game_state_changed("enter", "StateLoading")
@@ -1571,6 +1698,47 @@ run(1)
 check(completions == 1 and has_echo("autopilot: completing the mission"), "mission from the hub not completed")
 mod.on_game_state_changed("exit", "GameplayStateRun")
 check(quits == 1 and has_echo("autopilot: quitting (mission ended)"), "mission from the hub did not end the run")
+
+-- soloplay_mode=expedition: SoloPlay's launcher starts its expedition at the main menu or from the
+-- hub, and the expedition game mode runs and completes as a mission.
+load("soloplay_mode=expedition\nduration_s=30\nmission_end=complete\ntimeout_s=2000")
+views.main_menu_view = true
+run(6)
+check(solo_play_starts == 1 and scene.solo_modes[1] == "expedition"
+	and has_echo("autopilot: starting the SoloPlay expedition from the main menu"), "expedition not started at the main menu")
+load("stop_at=hub_mission\nsoloplay_mode=expedition\nduration_s=30\nmission_end=complete\ntimeout_s=2000")
+journey_ready = true
+blocked = { omnissiah = "loc_narrative_unknown_lock_reason", requisitorium = "loc_narrative_unknown_lock_reason",
+	commissary = "loc_narrative_unknown_lock_reason" }
+views.main_menu_view = true
+run(6)
+for _, state in ipairs({ "StateLoading", "StateGameplay", "GameplayStateInit", "GameplayStateRun" }) do
+	mod.on_game_state_changed("enter", state)
+end
+views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+run(18)
+check(solo_play_starts == 1 and scene.solo_modes[1] == "expedition"
+	and has_echo("autopilot: starting the SoloPlay expedition from the hub"), "expedition not started from the hub")
+mod.on_game_state_changed("exit", "GameplayStateRun")
+mod.on_game_state_changed("enter", "StateLoading")
+game_mode_name, player_unit = "expedition", {}
+run(51)
+check(has_echo("autopilot: mission started") and completions == 1 and has_echo("autopilot: completing the mission"),
+	"expedition not run as a mission")
+-- Refusals: the board and the terminal start their own missions, only the main menu and the hub
+-- start one, and an expedition has no single main path to run through.
+for plan, refusal in pairs({
+	["stop_at=hub_mission\nsoloplay_mode=expedition\nboard_mission=true"] = "soloplay_mode=expedition starts through "
+		.. "SoloPlay; not with board_mission or havoc_mission",
+	["stop_at=hub\nsoloplay_mode=expedition"] = "soloplay_mode=expedition needs stop_at=mission or hub_mission",
+	["soloplay_mode=expedition\nmission_end=run_through"] = "soloplay_mode=expedition needs mission_end quit or complete",
+}) do
+	load(plan .. "\ntimeout_s=2000")
+	views.main_menu_view = true
+	run(6)
+	check(quits == 1 and solo_play_starts == 0 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"),
+		"expedition plan not refused: " .. refusal)
+end
 
 -- missions=2 with after_end=hub: after the first mission the game returns to the hub by itself;
 -- the run reports the mission and the operative there and starts the next mission from the hub
@@ -1732,6 +1900,32 @@ do
 	run(1)
 	check(quits == 1 and has_echo("autopilot: quitting (failed: board_mission needs stop_at=hub_mission)"),
 		"board_mission accepted without stop_at=hub_mission")
+
+	-- board_circumstance: the first unlocked common mission whose circumstance the board marks (not
+	-- "default"); locked and story missions with one are passed over. None marked: the first common
+	-- mission, with a line saying so.
+	to_board("stop_at=hub_mission\nboard_mission=true\nboard_circumstance=true\nduration_s=30\nmission_end=complete"
+		.. "\ntimeout_s=2000")
+	local missions = scene.board._filtered_missions
+	missions.m1.circumstance, missions.m2.circumstance = "hunting_grounds_01", "darkness_01"
+	missions.m3.circumstance, missions.m4.circumstance, missions.m5.circumstance = "ventilation_purge_01", "default", "gas_01"
+	missions.m6 = { id = "m6", category = "common", displayIndex = 4, map = "dm_f", circumstance = "heat_01" }
+	scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
+	run(3)
+	check(table.concat(scene.board.selected, ",") == "m1" and has_echo("autopilot: board mission started (map=dm_a "
+		.. "challenge=nil resistance=nil circumstance=hunting_grounds_01 side_mission=none credits=nil xp=nil)")
+		and not has_echo("board_circumstance: no"), "board_circumstance did not take the first marked mission")
+	to_board("stop_at=hub_mission\nboard_mission=true\nboard_circumstance=true\ntimeout_s=2000")
+	scene.board._filtered_missions.m4.circumstance = "default"
+	scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
+	run(3)
+	check(table.concat(scene.board.selected, ",") == "m4" and has_echo("autopilot: board_circumstance: no unlocked "
+		.. "common mission with a circumstance on the board page; taking the first common mission"),
+		"board_circumstance did not fall back to the first common mission")
+	load("stop_at=hub_mission\nboard_circumstance=true\ntimeout_s=2000")
+	run(1)
+	check(quits == 1 and has_echo("autopilot: quitting (failed: board_circumstance needs board_mission)"),
+		"board_circumstance accepted without board_mission")
 
 	-- havoc_mission: at level 30 the Havoc terminal opens as its hub interaction does; once its order
 	-- fetch put it in state "key" with the play view active, Play is pressed only when the view enables
@@ -1937,7 +2131,8 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 -- once the purchase resolved and a second wallet echo shows the new balance.
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
 check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"),
+	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"),
 	"buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
@@ -2032,7 +2227,8 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 -- credits cover and that is active.
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
 check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"),
+	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"),
 	"buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
@@ -2056,7 +2252,8 @@ check(#purchases == 0 and has_echo(
 -- equip_bought needs buy_offer: without it the plan is refused before anything runs.
 load("equip_bought=true\ntimeout_s=1000")
 check(has_echo("invulnerable=false, equip_bought=true, buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"), "equip_bought not parsed")
+	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"), "equip_bought not parsed")
 views.main_menu_view = true
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: equip_bought needs buy_offer)") and #equipping.calls == 0
@@ -2167,7 +2364,8 @@ load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,add_expertise,replace
 	.. "equip_bought=true\ntimeout_s=1000")
 check(has_echo("buy_offer=credits, equip_bought=true, craft=upgrade_rarity,add_expertise,replace_perk,replace_blessing, "
 	.. "buy_blessing=false, talents=false, "
-	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"), "craft not parsed")
+	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"), "craft not parsed")
 forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a), ["gear-2"] = { name = "other" } }
 forge.results = { crafted(2, 320, 20, perk_a, bless_a), crafted(2, 330, 30, perk_a, bless_a),
 	crafted(2, 335, 30, perk_b, bless_a), crafted(2, 335, 30, perk_b, bless_z) }
@@ -2392,7 +2590,8 @@ local function run_hub_visit()
 end
 run_contracts("contract_reroll=2\n")
 run_hub_visit()
-check(has_echo("contracts=true, contract_reroll=2, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false)"), "contracts not parsed")
+check(has_echo("contracts=true, contract_reroll=2, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
+	.. "board_circumstance=false, soloplay_mode=normal)"), "contracts not parsed")
 check(opened[1] and opened[1].name == "contracts_background_view" and opened[1].context.hub_interaction
 	and melk.pressed == 1 and #opened == 3 and opened[2].name == "credits_vendor_background_view"
 	and closed[1] == "contracts_background_view", "contracts facility not visited once before the other views")

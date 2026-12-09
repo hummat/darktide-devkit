@@ -80,10 +80,16 @@ Usage: tools/autopilot.sh [options]
                          menu: open the board, select the first unlocked common mission of its page
                          and press the view's Play. Needs --stop-at hub_mission and FullSoloOffline,
                          which hosts the board's missions locally (online the board matchmakes)
+  --board-circumstance   with --board-mission, prefer the first unlocked common mission with a
+                         circumstance; without one on the page, log it and take the first mission
   --havoc-mission        start each hub mission from the Havoc terminal instead of SoloPlay's menu:
                          open the terminal and press its Play once the view enables it. Needs
                          --stop-at hub_mission, an operative at level 30 and FullSoloOffline (online
                          Play activates the account's Havoc order); not with --board-mission
+  --soloplay-mode MODE   SoloPlay's launcher mode: normal (default) or expedition, an expedition with
+                         SoloPlay's own expedition settings. expedition needs --stop-at mission or
+                         hub_mission and --mission-end quit or complete; not with --board-mission or
+                         --havoc-mission
   --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
   --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
                          (default: the installed order)
@@ -136,6 +142,8 @@ contracts=false
 buy_cosmetic=false
 board_mission=false
 havoc_mission=false
+board_circumstance=false
+soloplay_mode=normal
 contract_reroll=""
 create_operative=""
 missions=1
@@ -157,7 +165,7 @@ while [[ $# -gt 0 ]]; do
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-archetype | \
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
 		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
-		--set) plan_options+=("$1") ;;&
+		--board-circumstance | --soloplay-mode | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -179,6 +187,8 @@ while [[ $# -gt 0 ]]; do
 	--missions) missions="$2"; shift 2 ;;
 	--board-mission) board_mission=true; shift ;;
 	--havoc-mission) havoc_mission=true; shift ;;
+	--board-circumstance) board_circumstance=true; shift ;;
+	--soloplay-mode) soloplay_mode="$2"; shift 2 ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
@@ -248,6 +258,16 @@ fi
 [[ "$board_mission" == false || "$stop_at" == hub_mission ]] || die "--board-mission needs --stop-at hub_mission"
 [[ "$havoc_mission" == false || "$stop_at" == hub_mission ]] || die "--havoc-mission needs --stop-at hub_mission"
 [[ "$havoc_mission" == false || "$board_mission" == false ]] || die "--havoc-mission and --board-mission exclude each other"
+[[ "$board_circumstance" == false || "$board_mission" == true ]] || die "--board-circumstance needs --board-mission"
+[[ "$soloplay_mode" == normal || "$soloplay_mode" == expedition ]] || die "--soloplay-mode takes normal or expedition"
+if [[ "$soloplay_mode" == expedition ]]; then
+	# SoloPlay's launcher starts the expedition; it has no single main path to run through.
+	[[ "$board_mission" == false && "$havoc_mission" == false ]] ||
+		die "--soloplay-mode expedition starts through SoloPlay; drop --board-mission and --havoc-mission"
+	[[ "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
+		die "--soloplay-mode expedition needs --stop-at mission or hub_mission"
+	[[ "$mission_end" != run_through ]] || die "--soloplay-mode expedition needs --mission-end quit or complete"
+fi
 if [[ -n "$create_operative" ]]; then
 	[[ "$create_operative" =~ ^($ARCHETYPES)$ ]] ||
 		die "--create-operative takes ${ARCHETYPES//|/, }"
@@ -401,6 +421,8 @@ else
 		printf 'missions=%s\n' "$missions"
 		printf 'board_mission=%s\n' "$board_mission"
 		printf 'havoc_mission=%s\n' "$havoc_mission"
+		printf 'board_circumstance=%s\n' "$board_circumstance"
+		printf 'soloplay_mode=%s\n' "$soloplay_mode"
 		for entry in "${extra_keys[@]}"; do
 			printf '%s\n' "$entry"
 		done

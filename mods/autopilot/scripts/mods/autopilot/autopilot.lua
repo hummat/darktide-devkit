@@ -21,6 +21,13 @@ local MENU = {
 local MISSION = {
 	SETTLE_S = 20, -- bots spawn and the level streams in after the player unit
 	RUN_THROUGH_SPEED = 2, -- main-path distance per second, Testify's default (combat_test_cases.lua:117)
+	-- The run-through keeps the player's own height while the path point lies within this band of his
+	-- feet (below, above), so the ground and gravity carry him; outside it, a step up or another floor,
+	-- he goes onto the point RUN_THROUGH_LIFT up, as Testify does every frame
+	-- (player_manager_testify.lua:152-192), which made the player jitter.
+	RUN_THROUGH_STEP_BELOW = 0.3,
+	RUN_THROUGH_STEP_ABOVE = 1.5,
+	RUN_THROUGH_LIFT = 0.5,
 	OBJECTIVE_STALL_S = 30, -- a main objective still active this long into the run-through gets pushed
 	RUN_THROUGH_END_GRACE_S = 180, -- after the path end, before the forced completion
 	BOT_BLOCKED_DISTANCE_SQ = 2, -- Testify compares the squared distance (player_manager_testify.lua:113-118)
@@ -59,7 +66,8 @@ local HUB = {
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_archetype", "buy_offer",
 	"buy_kind", "equip_bought", "craft", "buy_blessing", "talents", "claim_penances", "contracts", "contract_reroll",
-	"create_operative", "missions", "buy_cosmetic", "board_mission", "havoc_mission",
+	"create_operative", "missions", "buy_cosmetic", "board_mission", "havoc_mission", "board_circumstance",
+	"soloplay_mode",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
 -- fetches (contracts.lua:6-9 creates a missing contract) and new operatives; craft, equip_bought,
@@ -91,6 +99,8 @@ local PLAN_DEFAULTS = {
 	buy_cosmetic = false,
 	board_mission = false,
 	havoc_mission = false,
+	board_circumstance = false,
+	soloplay_mode = "normal",
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
@@ -102,6 +112,9 @@ local PLAN_CHOICES = {
 	buy_kind = { weapon = true, gadget = true },
 	-- No default: unset creates nothing.
 	create_operative = ARCHETYPE_NAMES,
+	-- The SoloPlay launcher's mode (SoloPlay.lua:343-348); the hub and main menu starts pass it to
+	-- start_game (:422-455), as its view's start buttons do (pages.lua:9-14,95-99).
+	soloplay_mode = { normal = true, expedition = true },
 }
 -- Wallet currencies in the echo (wallet_settings.lua:5-70; credits and marks in purchase_item).
 local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
@@ -1443,8 +1456,10 @@ local function _drive_menus()
 			return
 		end
 
-		_log("starting the SoloPlay mission from the main menu")
-		solo_play.start_game("normal")
+		-- SoloPlay's StateMainMenu hook boots the mode's session once the menu continues (SoloPlay.lua:359-393).
+		_log(string.format("starting the SoloPlay %s from the main menu", _plan.soloplay_mode == "expedition" and "expedition"
+			or "mission"))
+		solo_play.start_game(_plan.soloplay_mode)
 	end
 end
 
@@ -1601,31 +1616,35 @@ do
 	local INTERACT_DELAY_S = 1 -- the player stands at an interactable this long before using it
 	local ZONE_TELEPORT_S = 5 -- the player is put back into an active capture zone this often
 	-- Interactions that move objectives on (interaction_templates.lua), used while a main objective
-	-- is open. Left out: decoding, whose stop starts the decode minigame that waits for the player's
-	-- input (decoding_interaction.lua:11-31; the stall push covers it), moveable_platform, which needs
-	-- the pressed button's actor node (moveable_platform_interaction.lua:42-52), scanning, which only
-	-- the auspex does, and every pickup, vendor, rescue, side mission and penance collectible
-	-- interaction.
+	-- is open. decoding is not used as an interaction: its stop starts the decode minigame that waits
+	-- for the player's input (decoding_interaction.lua:11-31); the autopilot solves the minigame
+	-- instead (decode_start). Left out: moveable_platform, which needs the pressed button's actor
+	-- node (moveable_platform_interaction.lua:42-52), scanning, which only the auspex does, and every
+	-- pickup, vendor, rescue, side mission and penance collectible interaction.
 	local OBJECTIVE_INTERACTIONS = { default = true, door_control_panel = true, setup_decoding = true,
-		servo_skull = true, servo_skull_activator = true, setup_breach_charge = true, luggable = true,
-		luggable_socket = true, objective_pickup = true, objective_pickup_hold = true,
+		decoding = true, servo_skull = true, servo_skull_activator = true, setup_breach_charge = true,
+		luggable = true, luggable_socket = true, objective_pickup = true, objective_pickup_hold = true,
 		objective_pickup_hidden_hold = true }
 	-- Used wherever they are: the servo skull flies its spline away from the zone
-	-- (mission_objective_zone_synchronizer_extension.lua:115-160), and a carried luggable's socket
-	-- may lie far from where it was picked up. Their interactor conditions pass only when the skull
-	-- waits for the confirmation (servo_skull_interaction.lua:47-61) or the socket takes the carried
-	-- luggable (luggable_socket_interaction.lua:8-24).
-	local ANYWHERE = { servo_skull = true, luggable_socket = true }
+	-- (mission_objective_zone_synchronizer_extension.lua:115-160), a carried luggable's socket
+	-- may lie far from where it was picked up, and the decoder that stalls is any placed device of
+	-- the event, wherever the path has gone since (decoder_synchronizer_extension.lua:165-198,270-299).
+	-- Their interactor conditions pass only when the skull waits for the confirmation
+	-- (servo_skull_interaction.lua:47-61), the socket takes the carried luggable
+	-- (luggable_socket_interaction.lua:8-24) or the device waits for its restart
+	-- (decoding_interaction.lua:40-54, decoder_device_extension.lua:292-306).
+	local ANYWHERE = { servo_skull = true, luggable_socket = true, decoding = true }
 	-- Material pickups by pickup name (settings/pickup/pickups/consumable/{small,large}_{metal,platinum}_pickup.lua:
 	-- their on_pickup_func registers plasteel or diamantine).
 	local MATERIAL_PICKUPS = { small_metal = "plasteel", large_metal = "plasteel", small_platinum = "diamantine",
 		large_platinum = "diamantine" }
 	local MATERIAL_ORDER = { "plasteel", "diamantine" }
-	local Component, NavQueries, Pickups
+	local Component, NavQueries, Pickups, MinigameSettings, HackDurations
 	-- flow and autopilot: objective names in the order they ended; materials: pickups by
 	-- "<type> <size>"; used: units the autopilot went to; pending: { unit, extension,
 	-- interaction_type, objective, t } the player stands at; zone: the capture zone held in;
-	-- scan_t, zone_t, holding: the last look, the last zone teleport and whether it held the player.
+	-- scan_t, zone_t, holding: the last look, the last zone teleport and whether it held the player;
+	-- decode: the minigame being solved, { unit, minigame, minigame_type, objective, done_t }.
 	local state
 
 	local function reset()
@@ -1708,6 +1727,59 @@ do
 		interactee_extension:stopped("success", player_unit)
 		Component.event(target, "interaction_success", interaction_type, player_unit)
 		return true
+	end
+
+	-- Solves the stalled decoder's minigame the way the game's automatic hack does, the cryptic's
+	-- servo skull (bt_hack_decode_action.lua:97-108 with the skull's hacking_minigame_duration,
+	-- minigame_time :208-214, companion_servo_skull_settings.lua:31-38): automatic_minigame_set_up,
+	-- then start for the local player as the server (minigame_base.lua:56-70). decode_step finishes it.
+	local function decode_start(player_unit, pending)
+		local minigame_extension = ScriptUnit.has_extension(pending.unit, "minigame_system")
+		if not (minigame_extension and pending.extension:can_interact(player_unit)) then
+			_log("could not decode for " .. pending.objective)
+			return
+		end
+
+		MinigameSettings = MinigameSettings or require("scripts/settings/minigame/minigame_settings")
+		HackDurations = HackDurations
+			or require("scripts/settings/companion/companion_servo_skull_settings").hacking_minigame_duration
+		local minigame_type = minigame_extension:minigame_type()
+		local duration = HackDurations[minigame_type] or HackDurations.default
+		local minigame = minigame_extension:minigame()
+		minigame:automatic_minigame_set_up(duration)
+		minigame:start(Managers.player:local_player(1), true)
+		state.decode = { unit = pending.unit, minigame = minigame, minigame_type = minigame_type,
+			objective = pending.objective, done_t = _clock + duration }
+		_log(string.format("decoding %s for %s (%d s)", minigame_type, pending.objective, duration))
+	end
+
+	-- The automatic hack's end (bt_hack_decode_action.lua:123-156): once its time is up a minigame
+	-- that completes manually is set complete; a completed one is stopped as automatic. The device's
+	-- server update then sees the completed minigame and unblocks the decoding
+	-- (decoder_device_extension.lua:74-88). A minigame still open MISSION.OBJECTIVE_STALL_S past
+	-- its time is stopped as the hack's leave does (:181-188) and left to the stall push.
+	local function decode_step()
+		local decode = state.decode
+		local minigame = decode.minigame
+		local due = _clock >= decode.done_t
+		if due and minigame:automatic_minigame_complete_manually() then
+			minigame:set_state(MinigameSettings.game_states.complete)
+		end
+		local solved = minigame:is_completed()
+		if not solved and not (due and _clock - decode.done_t >= MISSION.OBJECTIVE_STALL_S) then
+			return
+		end
+
+		state.decode = nil
+		minigame:stop(true)
+		minigame:automatic_minigame_on_stop()
+		if solved then
+			-- The device stalls again later in the event.
+			state.used[decode.unit] = nil
+			_log(string.format("decode solved %s for %s", decode.minigame_type, decode.objective))
+		else
+			_log(string.format("decode abandoned %s for %s", decode.minigame_type, decode.objective))
+		end
 	end
 
 	-- Banks the zone's selected scannables that are still active as the auspex's scan confirm does
@@ -1807,6 +1879,12 @@ do
 			end
 		end
 
+		if state.decode then
+			-- Solving is acting: the stall wait restarts while the minigame runs.
+			acted(records)
+			decode_step()
+			return true
+		end
 		local pending = state.pending
 		if pending then
 			if _clock - pending.t < INTERACT_DELAY_S then
@@ -1815,7 +1893,9 @@ do
 
 			state.pending = nil
 			acted(records)
-			if pending.extension then
+			if pending.interaction_type == "decoding" then
+				decode_start(player_unit, pending)
+			elseif pending.extension then
 				local used = interact(player_unit, pending.unit, pending.extension)
 				_log(string.format("%s %s for %s", used and "used" or "could not use", pending.interaction_type,
 					pending.objective))
@@ -1960,8 +2040,11 @@ local function _free_disabled_players()
 end
 
 -- Testify's teleport_players_to_main_path_point (player_manager_testify.lua:152-192) for the local
--- player: the point on the main path (main_path_queries.lua:46), 0.5 up, through the game mode's
--- physics-safe teleport (player_movement.lua:5-9). The rotation stays as it is.
+-- player: the point on the main path (main_path_queries.lua:46), through the game mode's physics-safe
+-- teleport (player_movement.lua:5-9). The rotation stays as it is. Testify lifts the player 0.5 every
+-- frame, so he fell and landed all the time; here he keeps his own height while the point lies within
+-- MISSION.RUN_THROUGH_STEP_BELOW/ABOVE of his feet, and only a step up or another floor puts him
+-- onto the point MISSION.RUN_THROUGH_LIFT up.
 local function _advance_path(dt)
 	if _path_end_t then
 		return
@@ -1971,7 +2054,12 @@ local function _advance_path(dt)
 	local position = MainPathQueries.position_from_distance(_path_distance)
 	local player_unit = _local_player_unit()
 	if position and player_unit then
-		position.z = position.z + 0.5
+		local feet_z = Unit.world_position(player_unit, 1).z
+		if position.z - feet_z > MISSION.RUN_THROUGH_STEP_BELOW or feet_z - position.z > MISSION.RUN_THROUGH_STEP_ABOVE then
+			position.z = position.z + MISSION.RUN_THROUGH_LIFT
+		else
+			position.z = feet_z
+		end
 		PlayerMovement.teleport(Managers.player:local_player(1), position)
 	end
 	if _path_distance >= _path_total then
@@ -2108,10 +2196,12 @@ local function _hook_gameplay_run(GameplayStateRun)
 end
 
 -- stop_at=hub_mission: once the hub checks passed, start a SoloPlay mission from the hub.
--- SoloPlay allows that unless a player hosts the session (SoloPlay.lua:343-353), and start_game
--- then hosts the mission locally (:355-398); the mission is then detected and run as with
--- stop_at=mission. With board_mission the mission board starts it instead (_board.run), with
--- havoc_mission the Havoc terminal (_board.run_havoc).
+-- SoloPlay allows that unless a player hosts the session (SoloPlay.lua:410-420), and start_game
+-- then hosts the mission locally (:422-455); the mission is then detected and run as with
+-- stop_at=mission. soloplay_mode=expedition starts an expedition with SoloPlay's current expedition
+-- settings (gen_expedition_mission_context :144-148, expedition_config.lua:128-231), as the view's
+-- exp_start button does (pages.lua:9-14,95-99). With board_mission the mission board starts it
+-- instead (_board.run), with havoc_mission the Havoc terminal (_board.run_havoc).
 local function _start_mission_from_hub()
 	if _plan.board_mission or _plan.havoc_mission then
 		local havoc = _plan.havoc_mission
@@ -2151,8 +2241,8 @@ local function _start_mission_from_hub()
 	end
 
 	_hub_phase = nil
-	_log("starting the SoloPlay mission from the hub")
-	solo_play.start_game("normal")
+	_log(string.format("starting the SoloPlay %s from the hub", _plan.soloplay_mode == "expedition" and "expedition" or "mission"))
+	solo_play.start_game(_plan.soloplay_mode)
 end
 
 -- missions=N: back in the hub after mission k < N, forgets the finished mission and starts the
@@ -2918,7 +3008,8 @@ end
 -- (mission_board_view.lua:1862-1892) once the view enables Play (_refresh_issue :863-889, issues
 -- :1066-1102). The callback closes the view only when the start went through (:1882-1891); once it
 -- closed, the mission is detected and run as with stop_at=mission. A view still open after step_s
--- fails the run.
+-- fails the run. board_circumstance takes the first of those whose circumstance the board marks
+-- (not "default", mission_board_view_blueprints.lua:1802-1805) and falls back to the first one.
 _board.run = function()
 	local view = _view_active(_board.view) and Managers.ui:view_instance(_board.view)
 	if _board.step == "started" and not view then
@@ -2942,11 +3033,24 @@ _board.run = function()
 	elseif _board.step == "pick" then
 		-- The page's missions by id (mission_board_view.lua:1238,1291-1297); is_mission_locked as the
 		-- view asks it (:1098). A mission without displayIndex comes last.
-		local logic, best = view._mission_board_logic, nil
+		local logic, best, marked = view._mission_board_logic, nil, nil
+		local function before(mission, other)
+			return not other or (mission.displayIndex or math.huge) < (other.displayIndex or math.huge)
+		end
 		for _, mission in pairs(view._filtered_missions or {}) do
-			if mission.category == "common" and not logic:is_mission_locked(mission, mission.campaign)
-				and (not best or (mission.displayIndex or math.huge) < (best.displayIndex or math.huge)) then
-				best = mission
+			if mission.category == "common" and not logic:is_mission_locked(mission, mission.campaign) then
+				best = before(mission, best) and mission or best
+				if mission.circumstance and mission.circumstance ~= "default" and before(mission, marked) then
+					marked = mission
+				end
+			end
+		end
+		if best and _plan.board_circumstance then
+			if marked then
+				best = marked
+			else
+				_log("board_circumstance: no unlocked common mission with a circumstance on the board page; "
+					.. "taking the first common mission")
 			end
 		end
 		if best then
@@ -3415,6 +3519,17 @@ if _plan then
 		_plan_refusal = "havoc_mission needs stop_at=hub_mission"
 	elseif _plan.havoc_mission and _plan.board_mission then
 		_plan_refusal = "havoc_mission and board_mission both start the hub mission; pick one"
+	elseif _plan.board_circumstance and not _plan.board_mission then
+		_plan_refusal = "board_circumstance needs board_mission"
+	-- SoloPlay's launcher starts the expedition, at the main menu or from the hub.
+	elseif _plan.soloplay_mode == "expedition" and (_plan.board_mission or _plan.havoc_mission) then
+		_plan_refusal = "soloplay_mode=expedition starts through SoloPlay; not with board_mission or havoc_mission"
+	elseif _plan.soloplay_mode == "expedition" and _plan.stop_at ~= "mission" and _plan.stop_at ~= "hub_mission" then
+		_plan_refusal = "soloplay_mode=expedition needs stop_at=mission or hub_mission"
+	-- An expedition builds its levels at run time (expedition_generation_handler.lua:203); the
+	-- run-through follows one main path.
+	elseif _plan.soloplay_mode == "expedition" and _plan.mission_end == "run_through" then
+		_plan_refusal = "soloplay_mode=expedition needs mission_end quit or complete"
 	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then
