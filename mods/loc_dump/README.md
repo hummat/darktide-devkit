@@ -1,6 +1,6 @@
 # loc_dump
 
-A Darktide Mod Framework (DMF) mod that writes the English text behind the loc keys hadrons-blessing uses. The decompiled source holds only `loc_*` keys; the strings live in the game's string resources, which only the running game can read through `Localize`.
+A [Darktide Mod Framework](https://www.nexusmods.com/warhammer40kdarktide/mods/8) (DMF) mod that writes the English text behind the loc keys [hadrons-blessing](https://github.com/hummat/hadrons-blessing) uses. The [decompiled source](https://github.com/Aussiemon/Darktide-Source-Code) holds only `loc_*` keys; the strings live in the game's string resources, which only the running game can read through `Localize`.
 
 Once per game session, after the character-select screen (`StateMainMenu`) is entered and both the localization manager and the item catalog are ready, the mod writes `mods/loc_dump/loc-dump.json` in the Darktide install and prints in chat:
 
@@ -12,7 +12,7 @@ loc_dump: wrote N items, P perks, M talents to ./../mods/loc_dump/loc-dump.json
 
 ## Install
 
-Requires Darktide Mod Loader and DMF. The game language must be English; the importer rejects other languages.
+Requires [Darktide Mod Loader](https://www.nexusmods.com/warhammer40kdarktide/mods/19) and DMF. The game language must be English; the importer rejects other languages.
 
 1. Link this directory into the game's `mods` directory (Steam on Linux shown; adjust the game path):
 

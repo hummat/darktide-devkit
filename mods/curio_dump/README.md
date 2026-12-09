@@ -1,11 +1,11 @@
 # curio_dump
 
-Minimal DMF utility mod that dumps unique curio items from cached `MasterItems`.
+Minimal [DMF](https://www.nexusmods.com/warhammer40kdarktide/mods/8) utility mod that dumps unique curio items from cached `MasterItems`.
 
 ## Prerequisites
 
-- Darktide Mod Framework
-- MasterItems Community Patch (Nexus)
+- [Darktide Mod Framework](https://www.nexusmods.com/warhammer40kdarktide/mods/8)
+- [MasterItems Community Patch](https://www.nexusmods.com/warhammer40kdarktide/mods/409)
 
 ## Installation
 

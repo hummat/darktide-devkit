@@ -1,9 +1,10 @@
 # darktide-devkit
 
-Tools that read data out of Warhammer 40,000: Darktide and play it unattended for
+Tools that read data out of [Warhammer 40,000: Darktide](https://store.steampowered.com/app/1361210/) and play it unattended for
 [BetterBots](https://github.com/hummat/BetterBots), [FullSolo](https://github.com/hummat/FullSolo)
-and [Hadron's Blessing](https://github.com/hummat/hadrons-blessing): four Darktide Mod Framework
-(DMF) dump mods and a reader for the item catalog the game caches on disk. Each tool writes raw
+and [Hadron's Blessing](https://github.com/hummat/hadrons-blessing): four
+[Darktide Mod Framework](https://www.nexusmods.com/warhammer40kdarktide/mods/8) (DMF) dump mods and a
+reader for the item catalog the game caches on disk. Each tool writes raw
 JSON; the consuming repo turns it into the data it commits. A fifth mod, `autopilot`, and its
 runner `tools/autopilot.sh` play the game unattended for BetterBots and FullSolo test runs.
 
@@ -20,12 +21,12 @@ runner `tools/autopilot.sh` play the game unattended for BetterBots and FullSolo
 | `tools/autopilot.sh` | Runs Darktide once with an autopilot plan (see [Run the game unattended](#run-the-game-unattended)). | Summary on stdout, last line `AUTOPILOT_LOG=<console log>` | BetterBots `scripts/autopilot.sh`, FullSolo |
 
 Each mod's README documents its output fields. `build_dump`, `curio_dump` and `weapon_dump` also
-need the MasterItems Community Patch.
+need the [MasterItems Community Patch](https://www.nexusmods.com/warhammer40kdarktide/mods/409).
 
 ## Install a mod
 
-Requires Darktide Mod Loader and DMF. Link the mod directory into the game's `mods` directory
-under its own name (Steam on Linux shown; adjust the game path):
+Requires [Darktide Mod Loader](https://www.nexusmods.com/warhammer40kdarktide/mods/19) and DMF. Link the mod directory into the game's `mods` directory
+under its own name ([Steam](https://store.steampowered.com/about/) on Linux shown; adjust the game path):
 
 ```sh
 DARKTIDE="$HOME/.local/share/Steam/steamapps/common/Warhammer 40,000 DARKTIDE"
@@ -45,7 +46,7 @@ Start Darktide once after a patch so it downloads the new catalog, then:
 python3 tools/item_catalog.py export --out item-catalog.json
 ```
 
-`--db PATH` points at another `http_cache.db`; the default is the Steam Proton prefix
+`--db PATH` points at another `http_cache.db`; the default is the Steam [Proton](https://github.com/ValveSoftware/Proton) prefix
 `~/.local/share/Steam/steamapps/compatdata/1361210/pfx/drive_c/users/steamuser/AppData/Roaming/Fatshark/Darktide/http_cache.db`.
 The output is `{"catalog_version", "source_url", "items"}`, taken from the newest cached
 `resources` row whose url contains `/items/versions/`. The command fails when no such row exists.
@@ -142,11 +143,12 @@ mission).
 
 ## Development
 
-`make check` byte-compiles every mod and test Lua file with `luajit -bl`, runs luacheck from a
+`make check` byte-compiles every mod and test Lua file with [LuaJIT](https://luajit.org/) (`luajit -bl`), runs
+[luacheck](https://github.com/lunarmodules/luacheck) from a
 sibling BetterBots checkout (`../BetterBots/bin/luacheck`, `LUACHECK=` overrides it), parses
 `tools/autopilot.sh` with `bash -n`, runs `tests/autopilot.lua` and the Python tests, and ends with
-`make engine-check`: every `scripts/...` module the mods and tests name must exist in the decompiled
-source (`../Darktide-Source-Code`, `DARKTIDE_SOURCE=` overrides it), and every class member a mod
+`make engine-check`: every `scripts/...` module the mods and tests name must exist in the
+[decompiled source](https://github.com/Aussiemon/Darktide-Source-Code) (`../Darktide-Source-Code`, `DARKTIDE_SOURCE=` overrides it), and every class member a mod
 hooks must be assigned there. CI runs it against the revision in `darktide-source.json`, an hourly
 job against the newest one.
 
