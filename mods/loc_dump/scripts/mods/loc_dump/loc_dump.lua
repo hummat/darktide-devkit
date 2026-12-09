@@ -26,6 +26,10 @@
 -- - Version: APPLICATION_SETTINGS.game_version and content_revision or LOCAL_CONTENT_REVISION, as
 --   StateBoot prints them (scripts/game_states/state_boot.lua:12-13); BUILD_IDENTIFIER
 --   (scripts/game_states/boot/boot_state_set_globals.lua:26).
+-- - Talent tree terms: TalentBuilderViewSettings.settings_by_node_type[type].display_name
+--   (scripts/ui/views/talent_builder_view/talent_builder_view_settings.lua:79), the type title a
+--   node tooltip shows (talent_builder_view.lua:2078), and the inventory tab names of the talent
+--   and stimm views (scripts/ui/views/inventory_background_view/inventory_background_view.lua:1674, :1734).
 
 local mod = get_mod("loc_dump")
 
@@ -278,6 +282,26 @@ local function collect_archetypes(Archetypes)
 	return archetypes
 end
 
+local VIEW_TITLE_KEYS = { "loc_talent_view_display_name", "loc_broker_stimm_builder_view_display_name" }
+
+local function collect_ui(TalentBuilderViewSettings)
+	local ui = {}
+
+	for _, settings in pairs(TalentBuilderViewSettings.settings_by_node_type) do
+		local key = loc_key(settings.display_name)
+
+		if key then
+			ui[key] = { text = localize(key) }
+		end
+	end
+
+	for i = 1, #VIEW_TITLE_KEYS do
+		ui[VIEW_TITLE_KEYS[i]] = { text = localize(VIEW_TITLE_KEYS[i]) }
+	end
+
+	return ui
+end
+
 local function open_file(path)
 	-- DML keeps the io library in Mods.lua.io; FullSoloProbe capture.lua:181-183 found no global io early on.
 	local mods = rawget(_G, "Mods")
@@ -322,14 +346,16 @@ local function dump()
 	local MasterItems = require_table("scripts/backend/master_items")
 	local ArchetypeTalents = require_table("scripts/settings/ability/archetype_talents/archetype_talents")
 	local Archetypes = require_table("scripts/settings/archetype/archetypes")
+	local TalentBuilderViewSettings = require_table("scripts/ui/views/talent_builder_view/talent_builder_view_settings")
 
-	if not (MasterItems and ArchetypeTalents and Archetypes) then
-		return nil, "could not require MasterItems, ArchetypeTalents or Archetypes"
+	if not (MasterItems and ArchetypeTalents and Archetypes and TalentBuilderViewSettings) then
+		return nil, "could not require MasterItems, ArchetypeTalents, Archetypes or TalentBuilderViewSettings"
 	end
 
 	local items, item_count, perk_count = collect_items(MasterItems)
 	local talents, talent_count = collect_talents(ArchetypeTalents)
 	local archetypes = collect_archetypes(Archetypes)
+	local ui = collect_ui(TalentBuilderViewSettings)
 	local settings = rawget(_G, "APPLICATION_SETTINGS") or {}
 	local catalog_ok, catalog_version = pcall(MasterItems.get_cached_version)
 	local out = { "{" }
@@ -343,7 +369,8 @@ local function dump()
 
 	encode_section(out, "archetypes", archetypes, ARCHETYPE_FIELDS, {}, false)
 	encode_section(out, "items", items, TEXT_FIELDS, ITEM_OPTIONAL_FIELDS, false)
-	encode_section(out, "talents", talents, TEXT_FIELDS, { "format_values" }, true)
+	encode_section(out, "talents", talents, TEXT_FIELDS, { "format_values" }, false)
+	encode_section(out, "ui", ui, { "text" }, {}, true)
 
 	out[#out + 1] = "}"
 	out[#out + 1] = ""

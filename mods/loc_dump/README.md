@@ -53,12 +53,16 @@ Remove the `loc_dump` line from `mod_load_order.txt` when done.
   },
   "talents": {
     "cryptic_discharge": {"display_name_key":"loc_talent_cryptic_discharge","display_name":"...","description_key":"loc_talent_cryptic_discharge_desc","description":"..."}
+  },
+  "ui": {
+    "loc_glossary_talent_keystone": {"text":"..."}
   }
 }
 ```
 
 - `items`: every catalog item with a non-empty `display_name`, plus every perk and curio-trait item (`item_type` `PERK`). Those have no `display_name`; the game shows only their `description`, filled with the rolled values, so the dump writes the raw description template (for example `{stat:%s} Damage (...)`) with its `trait`.
 - `talents`: every talent in `ArchetypeTalents`, all archetypes, keyed by talent name.
+- `ui`: the talent tree terms, keyed by loc key: the type title a node tooltip shows for each node type (`TalentBuilderViewSettings.settings_by_node_type[type].display_name`) and the tab names of the talent and stimm views.
 - A text field is `null` when the game has no string for the key. Strings with `{param}` placeholders or `$macro$` tokens are written raw, without parameters.
 - The version fields are `null` when the game does not set them.
 
