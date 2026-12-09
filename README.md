@@ -143,5 +143,13 @@ mission).
 ## Development
 
 `make check` byte-compiles every mod and test Lua file with `luajit -bl`, runs luacheck from a
-sibling BetterBots checkout (`../BetterBots/bin/luacheck`), parses `tools/autopilot.sh` with
-`bash -n`, and runs `tests/autopilot.lua` and the Python tests.
+sibling BetterBots checkout (`../BetterBots/bin/luacheck`, `LUACHECK=` overrides it), parses
+`tools/autopilot.sh` with `bash -n`, runs `tests/autopilot.lua` and the Python tests, and ends with
+`make engine-check`: every `scripts/...` module the mods and tests name must exist in the decompiled
+source (`../Darktide-Source-Code`, `DARKTIDE_SOURCE=` overrides it), and every class member a mod
+hooks must be assigned there. CI runs it against the revision in `darktide-source.json`, an hourly
+job against the newest one.
+
+The CI that BetterBots, FullSolo and Hadron's Blessing share with this repo, and what to do after a
+game patch, are in [docs/game-updates.md](docs/game-updates.md). Which uses of DLC classes the repos
+allow is in [docs/dlc-classes.md](docs/dlc-classes.md).

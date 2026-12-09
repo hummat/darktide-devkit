@@ -1,0 +1,78 @@
+name: Darktide engine drift
+
+# Reusable: runs a repository's engine check against the newest decompiled Darktide source, so a
+# game patch that breaks the repository is reported without a push to it. Results are tracked in one
+# `engine-drift` issue per repository (.github/actions/engine-drift-report). Callers schedule it and
+# grant `contents: read` and `issues: write`; docs/game-updates.md lists them.
+on:
+  workflow_call:
+    inputs:
+      check:
+        description: Command run in the repository root; a non-zero exit is drift, and its ERROR lines go into the issue.
+        type: string
+        required: true
+      reproduce:
+        description: Local command that reproduces a failure, quoted in the issue.
+        type: string
+        required: true
+      setup:
+        description: Commands that install the check's tools.
+        type: string
+        default: ""
+
+jobs:
+  engine-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout latest decompiled Darktide source
+        id: source
+        uses: hummat/darktide-devkit/.github/actions/darktide-source@main
+        with:
+          latest: "true"
+
+      - name: Install tools
+        if: inputs.setup != ''
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -c "$SETUP"
+
+      - name: Run engine check
+        id: check
+        env:
+          CHECK: ${{ inputs.check }}
+          LOG_FILE: ${{ runner.temp }}/engine-check.log
+        run: |
+          status=0
+          bash -c "$CHECK" > "$LOG_FILE" 2>&1 || status=$?
+          cat "$LOG_FILE"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      - name: Report drift
+        id: report
+        uses: hummat/darktide-devkit/.github/actions/engine-drift-report@main
+        with:
+          check: ${{ inputs.check }}
+          reproduce: ${{ inputs.reproduce }}
+          status: ${{ steps.check.outputs.status }}
+          sha: ${{ steps.source.outputs.sha }}
+          subject: ${{ steps.source.outputs.subject }}
+          log-file: ${{ runner.temp }}/engine-check.log
+
+      # Fail only when this run reported new drift, so GitHub's failed-workflow email fires once per
+      # broken source version, not on every scheduled run.
+      - name: Fail on new drift
+        if: steps.report.outputs.reported == 'true'
+        env:
+          CHECK: ${{ inputs.check }}
+          UPSTREAM_SUBJECT: ${{ steps.source.outputs.subject }}
+        run: |
+          printf '::error::%s fails on %s; see the engine-drift issue\n' "$CHECK" "$UPSTREAM_SUBJECT"
+          exit 1

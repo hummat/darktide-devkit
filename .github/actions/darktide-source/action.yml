@@ -1,0 +1,43 @@
+name: Darktide source
+description: >-
+  Shallow checkout of the decompiled Darktide source (Aussiemon/Darktide-Source-Code) next to the
+  repository, at the revision its pin file names or at the newest one.
+inputs:
+  pin-file:
+    description: JSON pin whose git_revision is the source revision the repository was checked against.
+    default: darktide-source.json
+  latest:
+    description: "'true' checks out the newest revision instead of the pinned one."
+    default: "false"
+  path:
+    description: Where to check out the source.
+    default: ../Darktide-Source-Code
+outputs:
+  sha:
+    description: The checked-out revision.
+    value: ${{ steps.fetch.outputs.sha }}
+  subject:
+    description: Its commit subject, which names the game version ("Added Version 1.14.1 12-08-26").
+    value: ${{ steps.fetch.outputs.subject }}
+runs:
+  using: composite
+  steps:
+    - id: fetch
+      shell: bash
+      env:
+        PIN_FILE: ${{ inputs.pin-file }}
+        LATEST: ${{ inputs.latest }}
+        SOURCE: ${{ inputs.path }}
+      run: |
+        if [[ "$LATEST" == true ]]; then
+          revision=HEAD
+        else
+          revision=$(jq -er .git_revision "$PIN_FILE")
+        fi
+        git init -q "$SOURCE"
+        git -C "$SOURCE" fetch -q --depth 1 https://github.com/Aussiemon/Darktide-Source-Code.git "$revision"
+        git -C "$SOURCE" checkout -q FETCH_HEAD
+        {
+          echo "sha=$(git -C "$SOURCE" rev-parse HEAD)"
+          echo "subject=$(git -C "$SOURCE" log -1 --format=%s)"
+        } >> "$GITHUB_OUTPUT"

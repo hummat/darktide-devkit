@@ -15,5 +15,10 @@ its consumer.
 - Consumers own their derived data: they import the raw output and commit the result in their own
   repo.
 - `tools/` is Python 3 standard library only, apart from the bash runner `tools/autopilot.sh`.
+- Never create, select or play an operative of a DLC class the account does not own; bots of DLC
+  classes are fine (`docs/dlc-classes.md`).
+- Shared CI for all four repos lives here (`.github/actions/`, `.github/workflows/darktide-engine-drift.yml`);
+  the callers use `@main`, so a change here reaches them on their next run. Patch procedure and
+  per-repo pins: `docs/game-updates.md`.
 - Check: `make check` (luajit parse, luacheck from `../BetterBots/bin/luacheck`, `bash -n` on the
-  runner, the Lua and Python tests).
+  runner, the Lua and Python tests, then `make engine-check` against `../Darktide-Source-Code`).

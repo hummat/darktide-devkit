@@ -1,0 +1,22 @@
+name: Engine drift
+
+# The devkit's own engine check against the newest decompiled Darktide source (darktide-engine-drift.yml).
+on:
+  schedule:
+    - cron: "53 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: engine-drift
+  cancel-in-progress: false
+
+jobs:
+  engine-drift:
+    uses: ./.github/workflows/darktide-engine-drift.yml
+    with:
+      check: make engine-check
+      reproduce: git -C ../Darktide-Source-Code pull --ff-only && make engine-check

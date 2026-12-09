@@ -1,0 +1,41 @@
+name: Engine drift report
+description: Keeps one engine-drift issue per broken decompiled-source version from a scheduled engine check's result.
+inputs:
+  check:
+    description: The check command, as named in the issue.
+    required: true
+  reproduce:
+    description: The local command that reproduces a failure, as named in the issue.
+    required: true
+  status:
+    description: The check's exit status.
+    required: true
+  sha:
+    description: The decompiled source revision the check ran against.
+    required: true
+  subject:
+    description: That revision's commit subject (the game version).
+    required: true
+  log-file:
+    description: The check's output; its ERROR lines (else its tail) go into the issue.
+    required: true
+outputs:
+  reported:
+    description: "'true' when this run opened the issue or commented a new source version."
+    value: ${{ steps.report.outputs.reported }}
+runs:
+  using: composite
+  steps:
+    - id: report
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CHECK: ${{ inputs.check }}
+        REPRODUCE: ${{ inputs.reproduce }}
+        CHECK_STATUS: ${{ inputs.status }}
+        UPSTREAM_SHA: ${{ inputs.sha }}
+        UPSTREAM_SUBJECT: ${{ inputs.subject }}
+        LOG_FILE: ${{ inputs.log-file }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        NOTIFY_USER: ${{ github.repository_owner }}
+      run: bash "$GITHUB_ACTION_PATH/report.sh"
