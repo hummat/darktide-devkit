@@ -3003,6 +3003,22 @@ do
 	end
 end
 
+-- Gives the board logic back the operative's private-game toggle that the pick switched off. The
+-- logic's destroy, run by close_view now or later, writes _is_private into the save and queues it
+-- (mission_board_view_logic.lua:97-106), so both get it back.
+_board.restore_private = function(logic)
+	local private = _board.private
+	if private == nil then
+		return
+	end
+	_board.private = nil
+	logic._is_private = private
+	if logic._save_data then
+		logic._save_data.private_match = private
+	end
+	Managers.save:queue_save()
+end
+
 -- board_mission: in the open mission board, select the first unlocked common mission of the page the
 -- board shows (lowest displayIndex) and start it with the view's own Play callback
 -- (mission_board_view.lua:1862-1892) once the view enables Play (_refresh_issue :863-889, issues
@@ -3020,6 +3036,9 @@ _board.run = function()
 			or _board.step == "pick" and "no unlocked common mission on the board page"
 			or _board.step == "started" and "the board stayed open after Play"
 			or "Play stayed disabled (" .. tostring(view and view._current_issue_key) .. ")"
+		if view then
+			_board.restore_private(view._mission_board_logic)
+		end
 		_quit(string.format("failed: board_mission: %s after %d s", what, _board.step_s))
 		return
 	elseif not view or _board.step == "started" then
@@ -3056,6 +3075,15 @@ _board.run = function()
 		if best then
 			view:set_selected_mission(best.id) -- mission_board_view.lua:1392-1394
 			_board.step, _board.t, _board.mission = "ready", _clock, best
+			-- The board keeps the operative's private-game toggle in his save (mission_board_view_logic.lua:
+			-- 58-61) and refuses a private game alone (private_error, mission_board_view.lua:1080-1085).
+			-- It is switched off through the logic's setter (:543-545) for this start only.
+			_board.private = nil
+			if logic:is_private_match() and view._party_manager:num_other_members() < 1 then
+				_board.private = logic:is_private_match()
+				logic:set_private_matchmaking(false)
+				_log("board: private game switched off for the start (the operative's setting is restored afterwards)")
+			end
 		end
 		return
 	elseif not view.can_start_mission then
@@ -3067,7 +3095,11 @@ _board.run = function()
 		.. " credits=%s xp=%s)", mission.map, tostring(mission.challenge), tostring(mission.resistance),
 		tostring(mission.circumstance), tostring(mission.sideMission or "none"), tostring(mission.credits), tostring(mission.xp)))
 	_board.step, _board.t, _board.mission = "started", _clock, nil
+	local logic = view._mission_board_logic
 	view:_callback_start_selected_mission()
+	-- The callback read the toggle before starting (mission_board_view.lua:1869) and closes the view
+	-- (:1891) when the start went through.
+	_board.restore_private(logic)
 end
 
 -- havoc_mission: in the open Havoc terminal, once the view fetched the operative's order it is in

@@ -765,6 +765,8 @@ Managers = {
 		delta_time = function(_, timer) return timer == "gameplay" and 1 or nil end,
 		time = function(_, timer) return timer == "gameplay" and 0 or nil end,
 	},
+	-- SaveManager.queue_save save_manager.lua:69: counted.
+	save = { queue_save = function() scene.saves = (scene.saves or 0) + 1 end },
 	ui = {
 		view_active = function(_, name) return views[name] == true end,
 		active_popups = function() return scene.popups end,
@@ -1808,16 +1810,31 @@ do
 					credits = 500, xp = 900 },
 				m5 = { id = "m5", category = "common", map = "dm_e" },
 			},
-			_mission_board_logic = { is_mission_locked = function(_, mission) return mission.locked == true end },
+			-- The private-game toggle as the logic loads it from the operative's save
+			-- (mission_board_view_logic.lua:58-61,543-548).
+			_mission_board_logic = {
+				is_mission_locked = function(_, mission) return mission.locked == true end,
+				_is_private = false,
+				_save_data = { private_match = false },
+				is_private_match = function(self) return self._is_private end,
+				set_private_matchmaking = function(self, value) self._is_private = value end,
+			},
+			_party_manager = { num_other_members = function() return 0 end },
 			_current_issue_key = "loc_mission_board_view_issue_unknown",
 			can_start_mission = false,
 			selected = {},
 			starts = 0,
 			set_selected_mission = function(self, id) self.selected[#self.selected + 1] = id end,
-			-- The Play callback closes the board only when the start went through (mission_board_view.lua:1882-1891).
+			-- The Play callback reads the toggle (mission_board_view.lua:1869) and closes the board only
+			-- when the start went through (:1882-1891); the close destroys the logic, which writes the
+			-- toggle into the save (mission_board_view_logic.lua:97-106).
 			_callback_start_selected_mission = function(self)
 				self.starts = self.starts + 1
-				if self.closes then views.mission_board_view = false end
+				self.started_private = self._mission_board_logic:is_private_match()
+				if self.closes then
+					views.mission_board_view = false
+					self._mission_board_logic._save_data.private_match = self._mission_board_logic._is_private
+				end
 			end,
 		}
 	end
@@ -1926,6 +1943,18 @@ do
 	run(1)
 	check(quits == 1 and has_echo("autopilot: quitting (failed: board_circumstance needs board_mission)"),
 		"board_circumstance accepted without board_mission")
+
+	-- The operative's saved private-game toggle is on and he is alone: the board would refuse Play
+	-- (private_error), so the start runs with it off and the save keeps it on afterwards.
+	to_board("stop_at=hub_mission\nboard_mission=true\ntimeout_s=2000")
+	local logic = scene.board._mission_board_logic
+	logic._is_private, logic._save_data.private_match = true, true
+	scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
+	run(3)
+	check(scene.board.starts == 1 and scene.board.started_private == false and logic._is_private == true
+		and logic._save_data.private_match == true and (scene.saves or 0) >= 1
+		and has_echo("autopilot: board: private game switched off for the start (the operative's setting is restored "
+		.. "afterwards)"), "private game not switched off for the start, or the operative's setting not restored")
 
 	-- havoc_mission: at level 30 the Havoc terminal opens as its hub interaction does; once its order
 	-- fetch put it in state "key" with the play view active, Play is pressed only when the view enables
