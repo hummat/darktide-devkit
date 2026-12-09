@@ -1,8 +1,8 @@
 # darktide-devkit
 
-Tools that read data out of Warhammer 40,000: Darktide for
-[BetterBots](https://github.com/hummat/BetterBots) and
-[Hadron's Blessing](https://github.com/hummat/hadrons-blessing): four Darktide Mod Framework
+Tools that read data out of Warhammer 40,000: Darktide and play it unattended for
+[BetterBots](https://github.com/hummat/BetterBots), [FullSolo](https://github.com/hummat/FullSolo)
+and [Hadron's Blessing](https://github.com/hummat/hadrons-blessing): four Darktide Mod Framework
 (DMF) dump mods and a reader for the item catalog the game caches on disk. Each tool writes raw
 JSON; the consuming repo turns it into the data it commits. A fifth mod, `autopilot`, and its
 runner `tools/autopilot.sh` play the game unattended for BetterBots and FullSolo test runs.
