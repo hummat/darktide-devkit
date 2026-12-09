@@ -15,7 +15,9 @@ Usage: tools/autopilot.sh [options]
   --duration S           seconds in the mission, after it settles, before the mission end action
                          (default 600; not used with --stop-at hub)
   --mission-end X        quit: quit the game; complete: win the mission; run_through: teleport the
-                         player along the main path until the level flow ends the mission (default quit)
+                         player along the main path, collecting nearby materials and doing open
+                         objectives' interactions and zones, until the level flow ends the mission;
+                         stalled objectives are pushed, a stalled mission forced (default quit)
   --after-end X          once the mission or hub checks have ended, quit: quit the game; main_menu: exit
                          to the main menu, then quit; hub (after a mission only): wait until the game
                          is back in the hub (FullSolo continues from the main menu by itself), echo
@@ -59,6 +61,13 @@ Usage: tools/autopilot.sh [options]
                          and log the contract's tasks. Needs --stop-at hub or hub_mission
   --contract-reroll N    with --contracts, reroll the contract's first unfulfilled task N times
                          through the game's contracts service, as the view's reroll button does
+  --buy-cosmetic         in the hub, after --contracts and before the facility views, open the
+                         cosmetics vendor's character cosmetics for the operative's archetype, buy
+                         the cheapest affordable unowned item offer in credits through the vendor
+                         view's purchase and equip it; then buy the cheapest affordable weapon skin
+                         that fits the equipped melee or ranged weapon, apply it and put the
+                         inventory trinket with the lowest gear id on that weapon. Needs --stop-at
+                         hub or hub_mission
   --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
                          zealot, psyker, ogryn, adamant, broker, cryptic, dauntless) through the game's creator,
                          named Autopilot, prologue skipped; the game then selects it and goes to the
@@ -67,6 +76,14 @@ Usage: tools/autopilot.sh [options]
   --missions N           play N missions in one launch (default 1): after each return to the hub the
                          next SoloPlay mission starts from there. N above 1 needs --stop-at
                          hub_mission, --after-end hub and --mission-end complete or run_through
+  --board-mission        start each hub mission from the hub's mission board instead of SoloPlay's
+                         menu: open the board, select the first unlocked common mission of its page
+                         and press the view's Play. Needs --stop-at hub_mission and FullSoloOffline,
+                         which hosts the board's missions locally (online the board matchmakes)
+  --havoc-mission        start each hub mission from the Havoc terminal instead of SoloPlay's menu:
+                         open the terminal and press its Play once the view enables it. Needs
+                         --stop-at hub_mission, an operative at level 30 and FullSoloOffline (online
+                         Play activates the account's Havoc order); not with --board-mission
   --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
   --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
                          (default: the installed order)
@@ -116,6 +133,9 @@ buy_blessing=false
 talents=false
 claim_penances=false
 contracts=false
+buy_cosmetic=false
+board_mission=false
+havoc_mission=false
 contract_reroll=""
 create_operative=""
 missions=1
@@ -136,7 +156,8 @@ while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-archetype | \
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
-		--contract-reroll | --create-operative | --missions | --set) plan_options+=("$1") ;;&
+		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
+		--set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -153,8 +174,11 @@ while [[ $# -gt 0 ]]; do
 	--claim-penances) claim_penances=true; shift ;;
 	--contracts) contracts=true; shift ;;
 	--contract-reroll) contract_reroll="$2"; shift 2 ;;
+	--buy-cosmetic) buy_cosmetic=true; shift ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
 	--missions) missions="$2"; shift 2 ;;
+	--board-mission) board_mission=true; shift ;;
+	--havoc-mission) havoc_mission=true; shift ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
@@ -217,6 +241,13 @@ fi
 	die "--contracts needs --stop-at hub or hub_mission"
 [[ -z "$contract_reroll" || "$contract_reroll" =~ ^[1-9][0-9]*$ ]] || die "--contract-reroll takes a number from 1"
 [[ -z "$contract_reroll" || "$contracts" == true ]] || die "--contract-reroll needs --contracts"
+# The cosmetics vendor is a hub facility; the purchase runs in the hub after the contracts.
+[[ "$buy_cosmetic" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--buy-cosmetic needs --stop-at hub or hub_mission"
+# The board replaces SoloPlay's start of the hub's mission.
+[[ "$board_mission" == false || "$stop_at" == hub_mission ]] || die "--board-mission needs --stop-at hub_mission"
+[[ "$havoc_mission" == false || "$stop_at" == hub_mission ]] || die "--havoc-mission needs --stop-at hub_mission"
+[[ "$havoc_mission" == false || "$board_mission" == false ]] || die "--havoc-mission and --board-mission exclude each other"
 if [[ -n "$create_operative" ]]; then
 	[[ "$create_operative" =~ ^($ARCHETYPES)$ ]] ||
 		die "--create-operative takes ${ARCHETYPES//|/, }"
@@ -365,8 +396,11 @@ else
 		printf 'claim_penances=%s\n' "$claim_penances"
 		printf 'contracts=%s\n' "$contracts"
 		[[ -z "$contract_reroll" ]] || printf 'contract_reroll=%s\n' "$contract_reroll"
+		printf 'buy_cosmetic=%s\n' "$buy_cosmetic"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
 		printf 'missions=%s\n' "$missions"
+		printf 'board_mission=%s\n' "$board_mission"
+		printf 'havoc_mission=%s\n' "$havoc_mission"
 		for entry in "${extra_keys[@]}"; do
 			printf '%s\n' "$entry"
 		done

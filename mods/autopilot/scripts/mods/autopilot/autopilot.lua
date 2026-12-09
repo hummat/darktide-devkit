@@ -5,54 +5,61 @@ local mod = get_mod("autopilot")
 -- Engine globals used by the run-through.
 -- luacheck: read globals HEALTH_ALIVE Vector3 Vector3Box
 
+-- Constants live in a few tables by feature: the main chunk stays well below Lua's limit of 200
+-- local variables.
 local PLAN_PATH = "./devkit_autopilot.txt"
-local MENU_RETRY_S = 10 -- between menu actions that did not move the game on
-local MAIN_MENU_SETTLE_S = 5 -- the selected character loads after main_menu_view opens
-local MISSION_SETTLE_S = 20 -- bots spawn and the level streams in after the player unit
-local RUN_THROUGH_SPEED = 2 -- main-path distance per second, Testify's default (combat_test_cases.lua:117)
-local OBJECTIVE_STALL_S = 30 -- a main objective still active this long into the run-through gets pushed
-local RUN_THROUGH_END_GRACE_S = 180 -- after the path end, before the forced completion
-local BOT_BLOCKED_DISTANCE_SQ = 2 -- Testify compares the squared distance (player_manager_testify.lua:113-118)
-local BOT_BLOCKED_S = 15 -- Testify's run_through_mission value (combat_test_cases.lua:187)
-local COMPANION_WAIT_S = 10 -- for the local player's companion to spawn after the mission start
-local OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system"
-local GAMEPLAY_STATE_RUN_PATH = "scripts/game_states/game/gameplay_sub_states/gameplay_state_run"
+-- Main menu and operative creation.
+local MENU = {
+	RETRY_S = 10, -- between menu actions that did not move the game on
+	MAIN_MENU_SETTLE_S = 5, -- the selected character loads after main_menu_view opens
+	-- create_operative: the name the creator gets; within every archetype's name_input.max_length (18)
+	-- and adamant's companion_name_input.max_length (15) (settings/archetype/archetypes/*_archetype.lua).
+	OPERATIVE_NAME = "Autopilot",
+	CREATE_STEP_S = 60, -- for each step of the operative creation to answer
+}
+-- The mission and mission_end=run_through.
+local MISSION = {
+	SETTLE_S = 20, -- bots spawn and the level streams in after the player unit
+	RUN_THROUGH_SPEED = 2, -- main-path distance per second, Testify's default (combat_test_cases.lua:117)
+	OBJECTIVE_STALL_S = 30, -- a main objective still active this long into the run-through gets pushed
+	RUN_THROUGH_END_GRACE_S = 180, -- after the path end, before the forced completion
+	BOT_BLOCKED_DISTANCE_SQ = 2, -- Testify compares the squared distance (player_manager_testify.lua:113-118)
+	BOT_BLOCKED_S = 15, -- Testify's run_through_mission value (combat_test_cases.lua:187)
+	COMPANION_WAIT_S = 10, -- for the local player's companion to spawn after the mission start
+	OBJECTIVE_SYSTEM_PATH = "scripts/extension_systems/mission_objective/mission_objective_system",
+	GAMEPLAY_STATE_RUN_PATH = "scripts/game_states/game/gameplay_sub_states/gameplay_state_run",
+}
 local NON_MISSION_GAME_MODES = { hub = true, prologue_hub = true, shooting_range = true }
-local HUB_PATH_STATES = { StateLoading = true, StateGameplay = true }
--- stop_at values that go to the hub and run the hub checks there.
-local HUB_STOPS = { hub = true, hub_mission = true }
--- Material pickups by pickup name (settings/pickup/pickups/consumable/{small,large}_{metal,platinum}_pickup.lua:
--- their on_pickup_func registers plasteel or diamantine).
-local MATERIAL_PICKUPS = { small_metal = "plasteel", large_metal = "plasteel", small_platinum = "diamantine",
-	large_platinum = "diamantine" }
--- Hub facilities and their PlayerProgressionUnlocks keys (view_interaction.lua:13-18).
-local HUB_FACILITIES = { "credits_vendor_background_view", "crafting_view", "contracts_background_view",
-	"cosmetics_vendor_background_view" }
-local HUB_FACILITY_UNLOCKS = { credits_vendor_background_view = "credits_vendor", crafting_view = "crafting",
-	contracts_background_view = "contracts", cosmetics_vendor_background_view = "cosmetics_vendor" }
-local HUB_VENDOR_VIEW = "credits_vendor_background_view"
-local HUB_JOURNEY_WAIT_S = 30 -- for the journey data once the player stands in the hub
-local HUB_VIEW_WAIT_S = 10 -- for a facility view to become active
-local HUB_VIEW_SHOWN_S = 5 -- the credits vendor view stays open this long
-local HUB_FACILITY_SHOWN_S = 3 -- every other unlocked facility view stays open this long
--- The inventory, opened after the facilities as its hotkey (hotkey_inventory,
--- game_mode_settings_hub.lua:56; UIManager._update_view_hotkeys ui_manager.lua:579-583) and the
--- system menu (system_view_content_list.lua:256-259) open it: open_view without a context, so it
--- shows the local player. Its init fetches the gear and masteries
--- (inventory_background_view.lua:74-99,3297-3345); it stays open this long for that.
-local HUB_INVENTORY_VIEW = "inventory_background_view"
-local HUB_INVENTORY_SHOWN_S = 5
--- after_end=hub: the main menu may stay open this long on the way back before the run fails; the
--- game itself (FullSolo's Play press) has to go on to the hub from there.
-local HUB_RETURN_MENU_S = 60
--- create_operative: the name the creator gets; within every archetype's name_input.max_length (18)
--- and adamant's companion_name_input.max_length (15) (settings/archetype/archetypes/*_archetype.lua).
-local OPERATIVE_NAME = "Autopilot"
-local CREATE_STEP_S = 60 -- for each step of the operative creation to answer
+-- stop_at=hub|hub_mission.
+local HUB = {
+	PATH_STATES = { StateLoading = true, StateGameplay = true },
+	-- stop_at values that go to the hub and run the hub checks there.
+	STOPS = { hub = true, hub_mission = true },
+	-- Hub facilities and their PlayerProgressionUnlocks keys (view_interaction.lua:13-18).
+	FACILITIES = { "credits_vendor_background_view", "crafting_view", "contracts_background_view",
+		"cosmetics_vendor_background_view" },
+	FACILITY_UNLOCKS = { credits_vendor_background_view = "credits_vendor", crafting_view = "crafting",
+		contracts_background_view = "contracts", cosmetics_vendor_background_view = "cosmetics_vendor" },
+	VENDOR_VIEW = "credits_vendor_background_view",
+	JOURNEY_WAIT_S = 30, -- for the journey data once the player stands in the hub
+	VIEW_WAIT_S = 10, -- for a facility view to become active
+	VIEW_SHOWN_S = 5, -- the credits vendor view stays open this long
+	FACILITY_SHOWN_S = 3, -- every other unlocked facility view stays open this long
+	-- The inventory, opened after the facilities as its hotkey (hotkey_inventory,
+	-- game_mode_settings_hub.lua:56; UIManager._update_view_hotkeys ui_manager.lua:579-583) and the
+	-- system menu (system_view_content_list.lua:256-259) open it: open_view without a context, so it
+	-- shows the local player. Its init fetches the gear and masteries
+	-- (inventory_background_view.lua:74-99,3297-3345); it stays open this long for that.
+	INVENTORY_VIEW = "inventory_background_view",
+	INVENTORY_SHOWN_S = 5,
+	-- after_end=hub: the main menu may stay open this long on the way back before the run fails; the
+	-- game itself (FullSolo's Play press) has to go on to the hub from there.
+	RETURN_MENU_S = 60,
+}
 local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_archetype", "buy_offer",
 	"buy_kind", "equip_bought", "craft", "buy_blessing", "talents", "claim_penances", "contracts", "contract_reroll",
-	"create_operative", "missions",
+	"create_operative", "missions", "buy_cosmetic", "board_mission", "havoc_mission",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
 -- fetches (contracts.lua:6-9 creates a missing contract) and new operatives; craft, equip_bought,
@@ -60,7 +67,8 @@ local PLAN_KEYS = {
 -- backend: its descriptor sets FULLSOLO_OFFLINE once no request can reach the live account, so an
 -- unattended run changes none of these on an online account. The check runs at every update; a load
 -- order in which it runs before FullSoloOffline's descriptor can only make it refuse.
-local ACCOUNT_KEYS = { "buy_offer", "buy_blessing", "talents", "claim_penances", "contracts", "create_operative" }
+local ACCOUNT_KEYS = { "buy_offer", "buy_blessing", "talents", "claim_penances", "contracts", "create_operative",
+	"buy_cosmetic" }
 -- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
 local PLAN_COUNTS = { contract_reroll = true, missions = true }
 -- Archetype names (archetype_settings.lua:3-22; archetypes.lua:6-22 names each archetype after its
@@ -80,6 +88,9 @@ local PLAN_DEFAULTS = {
 	talents = false,
 	claim_penances = false,
 	contracts = false,
+	buy_cosmetic = false,
+	board_mission = false,
+	havoc_mission = false,
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
@@ -98,30 +109,32 @@ local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
 -- (crafting_mechanicus_settings.lua:495-500: upgrade_item, upgrade_expertise, replace_perk,
 -- replace_trait) and the barter view's sacrifice (crafting_mechanicus_barter_items_view.lua:1512-1529).
 -- The plan lists them comma-separated, run in that order.
-local CRAFT_OP_NAMES = { upgrade_rarity = true, add_expertise = true, replace_perk = true, replace_blessing = true,
-	sacrifice = true }
--- The modify view's recipe of each operation; it offers a recipe for the item only when the
--- recipe's validation_function allows the item (view_element_crafting_recipe.lua:164-177).
-local CRAFT_OP_RECIPES = { upgrade_rarity = "upgrade_item", add_expertise = "upgrade_expertise",
-	replace_perk = "replace_perk", replace_blessing = "replace_trait" }
--- The item types the barter view lists for a sacrifice (crafting_mechanicus_barter_items_view.lua:41-46).
-local SACRIFICE_ITEM_TYPES = { WEAPON_MELEE = true, WEAPON_RANGED = true }
--- The items the modify view lists (crafting_mechanicus_modify_view.lua:36-51).
-local CRAFT_SLOTS = { "slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3" }
-local CRAFT_ITEM_TYPES = { "WEAPON_MELEE", "WEAPON_RANGED", "GADGET" }
-local CRAFTING_RECIPES_PATH = "scripts/settings/item/crafting_mechanicus_settings"
+local CRAFT = {
+	OP_NAMES = { upgrade_rarity = true, add_expertise = true, replace_perk = true, replace_blessing = true,
+		sacrifice = true },
+	-- The modify view's recipe of each operation; it offers a recipe for the item only when the
+	-- recipe's validation_function allows the item (view_element_crafting_recipe.lua:164-177).
+	OP_RECIPES = { upgrade_rarity = "upgrade_item", add_expertise = "upgrade_expertise",
+		replace_perk = "replace_perk", replace_blessing = "replace_trait" },
+	-- The item types the barter view lists for a sacrifice (crafting_mechanicus_barter_items_view.lua:41-46).
+	SACRIFICE_ITEM_TYPES = { WEAPON_MELEE = true, WEAPON_RANGED = true },
+	-- The items the modify view lists (crafting_mechanicus_modify_view.lua:36-51).
+	SLOTS = { "slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3" },
+	ITEM_TYPES = { "WEAPON_MELEE", "WEAPON_RANGED", "GADGET" },
+	RECIPES_PATH = "scripts/settings/item/crafting_mechanicus_settings",
+}
 local PROGRESSION_UNLOCKS_PATH = "scripts/settings/player/player_progression_unlocks"
 -- contracts: Melk's facility view, the tab view its first intro option opens
 -- (contracts_background_view_definitions.lua:15-32), and how long each of them gets to answer.
-local CONTRACTS_VIEW = "contracts_background_view"
-local CONTRACTS_TAB_VIEW = "contracts_view"
-local CONTRACT_WAIT_S = 10
+local CONTRACTS = { VIEW = "contracts_background_view", TAB_VIEW = "contracts_view", WAIT_S = 10 }
 -- talents: the talent builder view, its layout parser and the profile presets it starts from, and
 -- how long the operative's profile gets to show the saved talents.
-local TALENT_BUILDER_VIEW_PATH = "scripts/ui/views/talent_builder_view/talent_builder_view"
-local TALENT_LAYOUT_PARSER_PATH = "scripts/ui/views/talent_builder_view/utilities/talent_layout_parser"
-local PROFILE_UTILS_PATH = "scripts/utilities/profile_utils"
-local TALENT_SYNC_WAIT_S = 10
+local TALENTS = {
+	BUILDER_VIEW_PATH = "scripts/ui/views/talent_builder_view/talent_builder_view",
+	LAYOUT_PARSER_PATH = "scripts/ui/views/talent_builder_view/utilities/talent_layout_parser",
+	PROFILE_UTILS_PATH = "scripts/utilities/profile_utils",
+	SYNC_WAIT_S = 10,
+}
 local _raw_plan
 local _plan
 local _clock = 0
@@ -158,6 +171,8 @@ local _contract
 -- talents: { step = "save"|"sync"|"done", t, layout, tiers, max_points, added, saved, failure }; tiers
 -- are the class tree's nodes by widget name with their tier, as the talent builder keeps them.
 local _talents
+-- buy_cosmetic: { run, done, failure, log_weapons }, set in its block below
+local _cosmetic
 -- mission_end=run_through
 local MainPathQueries
 local PlayerMovement
@@ -189,14 +204,16 @@ local _flow_end_logged
 local _hub_phase
 local _hub_reached_t
 -- stop_at=hub checks once the hub is reached: "journey", "wallet", "talents", "contracts", "next_view",
--- "open", "shown"
+-- "open", "shown"; with buy_cosmetic the first "next_view" runs the cosmetic purchase
 local _hub_step
 local _hub_step_t
 local _hub_failure -- the first failed hub check, the run's quit reason after "failed: "
 local _hub_views -- views the hub checks open in turn, the credits vendor first
 local _hub_view_index -- position in _hub_views of the view being opened or shown
 local _contracts_blocked -- contracts: the facility's block reason from the journey check
-local _materials_collected -- run_through: the level's material pickups were collected
+-- run_through: the objective, zone and material work beside the path and the run's summary
+-- ({ step, objective_ended, summary, reset }, set in its block below)
+local _run_extras
 -- create_operative: nil, then "class_selection", "ownership", "appearance", "upload", "leaving", "done"
 local _create_step
 local _create_step_t
@@ -204,6 +221,12 @@ local _character_create -- the creator's CharacterCreate, read for the upload re
 -- create_operative: the archetype's ownership check, { state = "pending"|"owned"|"not_owned"|"failed",
 -- archetype, reason }
 local _ownership
+-- board_mission: the hub's mission board view, how long each of its steps (shown with its missions,
+-- a mission selected, Play enabled) may take before the run fails, and while the board starts the
+-- mission step = "open"|"pick"|"ready"|"started", t and mission. havoc_mission uses the same steps
+-- ("open"|"ready"|"started") on the Havoc terminal's view. One table: the chunk is near Lua's
+-- 200-local limit.
+local _board = { view = "mission_board_view", havoc_view = "havoc_background_view", step_s = 30 }
 
 local function _log(message)
 	mod:echo("autopilot: " .. message)
@@ -227,7 +250,7 @@ local function _parse_value(key, text)
 	elseif key == "craft" then
 		local ops = {}
 		for op in (text .. ","):gmatch("([^,]*),") do
-			if not CRAFT_OP_NAMES[op] then
+			if not CRAFT.OP_NAMES[op] then
 				return nil
 			end
 			ops[#ops + 1] = op
@@ -340,7 +363,7 @@ local function _in_mission()
 	return game_mode_name ~= nil and not NON_MISSION_GAME_MODES[game_mode_name] and _local_player_unit() ~= nil
 end
 
--- True once main_menu_view has been open for MAIN_MENU_SETTLE_S.
+-- True once main_menu_view has been open for MENU.MAIN_MENU_SETTLE_S.
 local function _main_menu_settled()
 	if not _view_active("main_menu_view") then
 		_main_menu_since_t = nil
@@ -349,11 +372,11 @@ local function _main_menu_settled()
 	end
 
 	_main_menu_since_t = _main_menu_since_t or _clock
-	return _clock - _main_menu_since_t >= MAIN_MENU_SETTLE_S
+	return _clock - _main_menu_since_t >= MENU.MAIN_MENU_SETTLE_S
 end
 
 local function _menu_action_due()
-	return not _last_menu_action_t or _clock - _last_menu_action_t >= MENU_RETRY_S
+	return not _last_menu_action_t or _clock - _last_menu_action_t >= MENU.RETRY_S
 end
 
 -- MainMenuView keeps one widget per operative in the shown list order and the selected widget's
@@ -474,7 +497,7 @@ local function _start_state_report()
 	end)
 end
 
--- True once the report has been echoed. A read that has not answered after MENU_RETRY_S is
+-- True once the report has been echoed. A read that has not answered after MENU.RETRY_S is
 -- reported as unavailable, so the run never waits on it longer. The operative's level comes from
 -- the main menu profile (main_menu_view.lua:1090); the profile carries no XP.
 local function _state_report_done()
@@ -482,7 +505,7 @@ local function _state_report_done()
 	if report.logged then
 		return true
 	end
-	if (report.wallets == nil or report.gear == nil) and _clock - report.started_t < MENU_RETRY_S then
+	if (report.wallets == nil or report.gear == nil) and _clock - report.started_t < MENU.RETRY_S then
 		return false
 	end
 
@@ -856,7 +879,7 @@ end
 -- so only the returned gear ids tell the sacrifice happened. The view then claims new mastery levels
 -- (:1571); the autopilot does not.
 function CRAFT_OPS.sacrifice(op, item)
-	if not SACRIFICE_ITEM_TYPES[item.item_type] then
+	if not CRAFT.SACRIFICE_ITEM_TYPES[item.item_type] then
 		return _refused(op, "not offered for " .. tostring(item.item_type))
 	end
 	local settings = Managers.data_service.crafting:get_sacrifice_mastery_costs() or {}
@@ -889,8 +912,8 @@ end
 
 local function _start_craft_op(name, item)
 	local op = { state = "pending", args = "", before = _item_summary(item) }
-	local recipes = require(CRAFTING_RECIPES_PATH).recipes
-	local recipe = recipes[CRAFT_OP_RECIPES[name]]
+	local recipes = require(CRAFT.RECIPES_PATH).recipes
+	local recipe = recipes[CRAFT.OP_RECIPES[name]]
 	local promise
 	if recipe and not recipe.validation_function(item) then
 		_refused(op, "not offered for " .. tostring(item.item_type))
@@ -925,8 +948,8 @@ local function _start_craft()
 	local craft = { index = 1 }
 	_craft = craft
 	local gear_id = _purchase.item and _purchase.item.uuid
-	Managers.data_service.gear:fetch_inventory(Managers.player:local_player(1):character_id(), CRAFT_SLOTS,
-		CRAFT_ITEM_TYPES):next(function(items)
+	Managers.data_service.gear:fetch_inventory(Managers.player:local_player(1):character_id(), CRAFT.SLOTS,
+		CRAFT.ITEM_TYPES):next(function(items)
 		craft.item = items and gear_id and items[gear_id]
 		if not craft.item then
 			craft.op = { state = "failed", reason = "bought item not in the crafting inventory" }
@@ -1156,7 +1179,7 @@ end
 -- (talent_builder_view.lua:113-124: profile.selected_nodes by layout node; filled from the
 -- character's vocation.talents, profile_utils.lua:36-48,651-710).
 local function _profile_tiers(profile)
-	return require(TALENT_LAYOUT_PARSER_PATH).filter_layout_talents(profile, "talent_layout_file_path",
+	return require(TALENTS.LAYOUT_PARSER_PATH).filter_layout_talents(profile, "talent_layout_file_path",
 		profile.selected_nodes or {})
 end
 
@@ -1170,13 +1193,13 @@ local function _report_mission_talents()
 	local profile = Managers.player:local_player(1):profile()
 	local shown = _profile_tiers(profile)
 	_log(string.format("mission talents points=%d/%s nodes=%d%s",
-		require(TALENT_LAYOUT_PARSER_PATH).node_points_spent(_talents.layout, shown), tostring(profile.talent_points),
+		require(TALENTS.LAYOUT_PARSER_PATH).node_points_spent(_talents.layout, shown), tostring(profile.talent_points),
 		_count_keys(shown), _same_tiers(shown, _talents.tiers) and "" or " mismatch"))
 end
 
 -- The local player's companion once per mission: CompanionSpawnerExtension.should_have_companion
 -- and companion_units (companion_spawner_extension.lua:295-333). The companion can spawn a few
--- frames after the player, so the line waits until one has spawned or COMPANION_WAIT_S passed. A
+-- frames after the player, so the line waits until one has spawned or MISSION.COMPANION_WAIT_S passed. A
 -- player unit without the extension gets no line.
 local function _report_mission_companion()
 	local unit = _local_player_unit()
@@ -1186,7 +1209,7 @@ local function _report_mission_companion()
 		return
 	end
 	local spawned = #spawner:companion_units()
-	if spawned > 0 or _clock - _mission_start_t >= COMPANION_WAIT_S then
+	if spawned > 0 or _clock - _mission_start_t >= MISSION.COMPANION_WAIT_S then
 		_companion_reported = true
 		_log(string.format("mission companion should_have=%s spawned=%d", tostring(spawner:should_have_companion()),
 			spawned))
@@ -1202,10 +1225,10 @@ local function _next_create_step(step)
 	_create_step, _create_step_t = step, _clock
 end
 
--- The current creation step has not moved on: after CREATE_STEP_S the creation fails.
+-- The current creation step has not moved on: after MENU.CREATE_STEP_S the creation fails.
 local function _create_step_waiting(what)
-	if _clock - _create_step_t >= CREATE_STEP_S then
-		_create_failed(string.format("%s after %d s", what, CREATE_STEP_S))
+	if _clock - _create_step_t >= MENU.CREATE_STEP_S then
+		_create_failed(string.format("%s after %d s", what, MENU.CREATE_STEP_S))
 	end
 end
 
@@ -1298,8 +1321,8 @@ local function _run_create()
 			return
 		end
 
-		_character_create:set_name(OPERATIVE_NAME)
-		_character_create:set_companion_name(OPERATIVE_NAME)
+		_character_create:set_name(MENU.OPERATIVE_NAME)
+		_character_create:set_companion_name(MENU.OPERATIVE_NAME)
 		_next_create_step("upload")
 		Managers.event:trigger("event_create_new_character_continue", true)
 	elseif _create_step == "upload" then
@@ -1320,7 +1343,29 @@ end
 
 local function _drive_menus()
 	if _view_active("title_view") then
-		if not _menu_action_due() or _title_state() ~= "idle" then
+		-- A save without an accepted EULA gets the game's EULA popup during StateTitle's
+		-- legal_verification when Steam is not connected (state_title.lua:171-176,270-328). The
+		-- autopilot accepts it as a press on its accept button does (ConstantElementPopupHandler.
+		-- _cb_on_button_pressed constant_element_popup_handler.lua:362-376 with no input widgets:
+		-- the option's callback, then, as it closes on press, closing and event_remove_ui_popup;
+		-- the popups are UIManager.active_popups, { id, data } ui_manager.lua:1468-1503). The
+		-- callback saves the acceptance and verifies again (state_title.lua:293-304). Never declines.
+		if _title_state() == "legal_verification" then
+			for _, popup in ipairs(Managers.ui:active_popups()) do
+				if popup.data.title_text == "loc_eula_title" and not popup.closing then
+					for _, option in ipairs(popup.data.options) do
+						if option.text == "loc_privacy_policy_accept_eula_button_label" then
+							_log("EULA accepted")
+							option.callback()
+							popup.closing = true
+							Managers.event:trigger("event_remove_ui_popup", popup.id)
+							break
+						end
+					end
+				end
+			end
+			return
+		elseif not _menu_action_due() or _title_state() ~= "idle" then
 			return
 		end
 
@@ -1342,7 +1387,7 @@ local function _drive_menus()
 			return
 		end
 		if _plan.select_archetype and not _operative_selected then
-			-- The continue waits MENU_RETRY_S, so the new operative's narrative loads first.
+			-- The continue waits MENU.RETRY_S, so the new operative's narrative loads first.
 			_last_menu_action_t = _clock
 			_select_operative()
 			return
@@ -1353,7 +1398,7 @@ local function _drive_menus()
 			return
 		end
 		-- stop_at=hub|hub_mission buys in the hub instead (_run_hub).
-		if _plan.buy_offer and not _purchase and not HUB_STOPS[_plan.stop_at] then
+		if _plan.buy_offer and not _purchase and not HUB.STOPS[_plan.stop_at] then
 			_start_purchase()
 			return
 		end
@@ -1383,7 +1428,7 @@ local function _drive_menus()
 		end
 
 		_last_menu_action_t = _clock
-		if HUB_STOPS[_plan.stop_at] then
+		if HUB.STOPS[_plan.stop_at] then
 			-- Continue like the main menu's Play button: with no session, StateMainMenu.update then
 			-- calls find_available_session (state_main_menu.lua:565-580).
 			_hub_phase = "launching"
@@ -1439,7 +1484,7 @@ local function _mission_elapsed_s()
 		return nil
 	end
 
-	local elapsed = _clock - _mission_start_t - MISSION_SETTLE_S
+	local elapsed = _clock - _mission_start_t - MISSION.SETTLE_S
 	return elapsed >= 0 and elapsed or nil
 end
 
@@ -1471,6 +1516,7 @@ local function _hook_objectives(MissionObjectiveSystem)
 			end
 		end
 		_log(string.format("objective ended %s (%s)", objective_name, pushed and "autopilot" or "flow"))
+		_run_extras.objective_ended(objective_name, pushed)
 	end)
 end
 
@@ -1483,8 +1529,9 @@ local function _has_open_objective()
 	return false
 end
 
--- Moves the oldest main objective on that has been active OBJECTIVE_STALL_S into the run-through
--- (or since the last push) the way the game finishes its type. Objectives driven by an event
+-- Moves the oldest main objective on that has made no progress for MISSION.OBJECTIVE_STALL_S into the
+-- run-through (or since the last push or autopilot action; record.progress_t, kept by
+-- _run_extras.step) the way the game finishes its type. Objectives driven by an event
 -- synchronizer end through stage_done (mission_objective_base.lua:196-214): earlier stages start the
 -- next one, the last one fires the synchronizer's lua_event_finished flow event
 -- (event_synchronizer_base_extension.lua:65-76), whose level flow ends the objective. Other types
@@ -1493,8 +1540,8 @@ end
 local function _push_stalled_objective()
 	for _, record in ipairs(_objectives) do
 		local objective = record.objective
-		local since = math.max(record.pushed_t or record.started_t, _run_through_t)
-		if not objective:is_side_mission() and _clock - since >= OBJECTIVE_STALL_S then
+		local since = math.max(record.pushed_t or record.started_t, _run_through_t, record.progress_t or 0)
+		if not objective:is_side_mission() and _clock - since >= MISSION.OBJECTIVE_STALL_S then
 			record.pushed_t = _clock
 			local name = objective:name()
 			if objective:synchronizer_extension() and not record.finish_sent then
@@ -1502,6 +1549,8 @@ local function _push_stalled_objective()
 				record.finish_sent = stage >= stage_count
 				_log(string.format("finishing stage %d/%d of stalled objective %s", stage, stage_count, name))
 				objective:stage_done()
+				-- The push's own stage change is no progress of the objective.
+				record.progress = objective:stage() + objective:progression()
 			else
 				_log("ending stalled objective " .. name)
 				record.system:end_mission_objective(name, objective:group_id())
@@ -1529,42 +1578,6 @@ local function _start_run_through()
 	end
 end
 
--- Collects the level's spawned plasteel and diamantine pickups for the local player the way a
--- successful pickup interaction does (pickup_interaction.lua:8-31): the pickup's on_pickup_func,
--- then despawn_pickup (pickup_system.lua:1024-1054). The pickup name is the unit's "pickup_type"
--- data (pickup_unit_template.lua:48), looked up in Pickups.by_name (pickups.lua:88-92). The list is
--- PickupSystem._spawned_pickups (pickup_system.lua:40, :998), copied first because
--- despawn_pickup removes from it. Counts are pickups, not material amounts.
-local function _collect_materials()
-	local player_unit = _local_player_unit()
-	if not player_unit then
-		return
-	end
-
-	_materials_collected = true
-	local Pickups = require("scripts/settings/pickup/pickups")
-	local pickup_system = Managers.state.extension:system("pickup_system")
-	-- The gameplay time GameplayStateRun.update reads (gameplay_state_run.lua:90).
-	local t = Managers.time:time("gameplay")
-	local units = {}
-	for i, unit in ipairs(pickup_system._spawned_pickups) do
-		units[i] = unit
-	end
-
-	local counts = { plasteel = 0, diamantine = 0 }
-	for _, unit in ipairs(units) do
-		local pickup_name = Unit.get_data(unit, "pickup_type")
-		local material = MATERIAL_PICKUPS[pickup_name]
-		if material then
-			local pickup_data = Pickups.by_name[pickup_name]
-			pickup_data.on_pickup_func(unit, player_unit, pickup_data, t)
-			pickup_system:despawn_pickup(unit)
-			counts[material] = counts[material] + 1
-		end
-	end
-	_log(string.format("collected materials plasteel=%d diamantine=%d", counts.plasteel, counts.diamantine))
-end
-
 -- Materials the mission registered (PickupSystem.get_collected_materials, pickup_system.lua:1215;
 -- register_material_collected counts per type and size, :1084-1096).
 local function _log_mission_materials()
@@ -1574,6 +1587,313 @@ local function _log_mission_materials()
 	end
 	_log(string.format("mission materials plasteel=%d diamantine=%d", total(collected.plasteel),
 		total(collected.diamantine)))
+end
+
+-- mission_end=run_through work beside the path: objective interactions, objective zones, material
+-- pickups near the player and the run's summary. _run_extras.step() returns true while the player
+-- is held at an objective, so the path waits. The helpers stay in the block: the main chunk is at
+-- Lua's limit of 200 locals.
+do
+	-- The autopilot's own distances and waits; the game has no such rule.
+	local MATERIAL_RADIUS_SQ = 20 * 20 -- material pickups this close to the player are collected
+	local INTERACT_RADIUS_SQ = 25 * 25 -- objective interactables this close are used
+	local SCAN_INTERVAL_S = 1 -- between looks for pickups, interactables and zones
+	local INTERACT_DELAY_S = 1 -- the player stands at an interactable this long before using it
+	local ZONE_TELEPORT_S = 5 -- the player is put back into an active capture zone this often
+	-- Interactions that move objectives on (interaction_templates.lua), used while a main objective
+	-- is open. Left out: decoding, whose stop starts the decode minigame that waits for the player's
+	-- input (decoding_interaction.lua:11-31; the stall push covers it), moveable_platform, which needs
+	-- the pressed button's actor node (moveable_platform_interaction.lua:42-52), scanning, which only
+	-- the auspex does, and every pickup, vendor, rescue, side mission and penance collectible
+	-- interaction.
+	local OBJECTIVE_INTERACTIONS = { default = true, door_control_panel = true, setup_decoding = true,
+		servo_skull = true, servo_skull_activator = true, setup_breach_charge = true, luggable = true,
+		luggable_socket = true, objective_pickup = true, objective_pickup_hold = true,
+		objective_pickup_hidden_hold = true }
+	-- Used wherever they are: the servo skull flies its spline away from the zone
+	-- (mission_objective_zone_synchronizer_extension.lua:115-160), and a carried luggable's socket
+	-- may lie far from where it was picked up. Their interactor conditions pass only when the skull
+	-- waits for the confirmation (servo_skull_interaction.lua:47-61) or the socket takes the carried
+	-- luggable (luggable_socket_interaction.lua:8-24).
+	local ANYWHERE = { servo_skull = true, luggable_socket = true }
+	-- Material pickups by pickup name (settings/pickup/pickups/consumable/{small,large}_{metal,platinum}_pickup.lua:
+	-- their on_pickup_func registers plasteel or diamantine).
+	local MATERIAL_PICKUPS = { small_metal = "plasteel", large_metal = "plasteel", small_platinum = "diamantine",
+		large_platinum = "diamantine" }
+	local MATERIAL_ORDER = { "plasteel", "diamantine" }
+	local Component, NavQueries, Pickups
+	-- flow and autopilot: objective names in the order they ended; materials: pickups by
+	-- "<type> <size>"; used: units the autopilot went to; pending: { unit, extension,
+	-- interaction_type, objective, t } the player stands at; zone: the capture zone held in;
+	-- scan_t, zone_t, holding: the last look, the last zone teleport and whether it held the player.
+	local state
+
+	local function reset()
+		state = { flow = {}, autopilot = {}, materials = {}, used = {} }
+	end
+	reset()
+
+	-- Collects the plasteel and diamantine pickups within MATERIAL_RADIUS_SQ of the player the way
+	-- a successful pickup interaction does (pickup_interaction.lua:8-31): the pickup's
+	-- on_pickup_func, then despawn_pickup (pickup_system.lua:1024-1054). The pickup name is the
+	-- unit's "pickup_type" data (pickup_unit_template.lua:48), looked up in Pickups.by_name
+	-- (pickups.lua:88-92); its size is the name's prefix (small_metal, large_platinum). The list is
+	-- PickupSystem._spawned_pickups (pickup_system.lua:40, :998), read before despawn_pickup removes
+	-- from it.
+	local function collect_materials(player_unit, position)
+		local pickup_system = Managers.state.extension:system("pickup_system")
+		local units = {}
+		for _, unit in ipairs(pickup_system._spawned_pickups) do
+			if MATERIAL_PICKUPS[Unit.get_data(unit, "pickup_type")]
+				and Vector3.distance_squared(Unit.world_position(unit, 1), position) <= MATERIAL_RADIUS_SQ then
+				units[#units + 1] = unit
+			end
+		end
+
+		-- The gameplay time GameplayStateRun.update reads (gameplay_state_run.lua:90).
+		local t = Managers.time:time("gameplay")
+		for _, unit in ipairs(units) do
+			local pickup_name = Unit.get_data(unit, "pickup_type")
+			local key = MATERIAL_PICKUPS[pickup_name] .. " " .. pickup_name:match("^(%a+)_")
+			local pickup_data = Pickups.by_name[pickup_name]
+			pickup_data.on_pickup_func(unit, player_unit, pickup_data, t)
+			pickup_system:despawn_pickup(unit)
+			state.materials[key] = (state.materials[key] or 0) + 1
+			_log(string.format("collected %s at path %d", key, math.floor(_path_distance)))
+		end
+	end
+
+	-- Puts the player at the unit: on the nav mesh below or above it when there is one
+	-- (nav_queries.lua:7-26, Managers.state.nav_mesh:nav_world nav_mesh_manager.lua:600), 0.5 up,
+	-- through the game mode's physics-safe teleport (player_movement.lua:5-9).
+	local function teleport_to(unit)
+		local position = Unit.world_position(unit, 1)
+		local target = NavQueries.position_on_mesh(Managers.state.nav_mesh:nav_world(), position, 2, 2) or position
+		target.z = target.z + 0.5
+		PlayerMovement.teleport(Managers.player:local_player(1), target)
+	end
+
+	-- Uses the target with the local player as InteractorExtension._check_current_state does once
+	-- the interact input is pressed and the interaction's time is up (interactor_extension.lua:
+	-- 290-397), in one call and without the input: interaction:start, the interactee's started and
+	-- the component's interaction_started event, then interaction:stop with success, the
+	-- interactee's stopped (its success flow events, event_on_interaction_success and only_once,
+	-- interactee_extension.lua:634-707) and interaction_success (Component.event component.lua:85).
+	-- The interactions read only target_unit and target_actor_node_index from the component they
+	-- get (interactions/*.lua), so a plain table stands in for the player's networked interaction
+	-- component, which stays waiting_to_interact and never puts the player in the interacting
+	-- character state (player_character_state_walking.lua:150-153). As the server: SoloPlay hosts
+	-- the mission locally. Interactions that equip a device in start (setup_decoding,
+	-- servo_skull_activator, setup_breach_charge) leave it in slot_device unwielded; the next such
+	-- start unequips it first (base_interaction.lua:100-108).
+	local function interact(player_unit, target, interactee_extension)
+		local interaction_type = interactee_extension:interaction_type()
+		local interactor_extension = ScriptUnit.extension(player_unit, "interactor_system")
+		-- The interactee's and the interaction's conditions (interactor_extension.lua:753-787).
+		if not interactor_extension:can_interact(target, interaction_type) then
+			return false
+		end
+
+		local interaction = interactor_extension:interaction(interaction_type)
+		local context = { target_unit = target, target_actor_node_index = 0 }
+		local world = Unit.world(player_unit)
+		local t = Managers.time:time("gameplay")
+		if interaction:start(world, player_unit, context, t, true) == false then
+			return false
+		end
+
+		interactee_extension:started(player_unit)
+		Component.event(target, "interaction_started", interaction_type, player_unit)
+		interaction:stop(world, player_unit, context, t, "success", true)
+		interactee_extension:stopped("success", player_unit)
+		Component.event(target, "interaction_success", interaction_type, player_unit)
+		return true
+	end
+
+	-- Banks the zone's selected scannables that are still active as the auspex's scan confirm does
+	-- (action_scan_confirm.lua:114-139): the zone's set_scanned (mission_objective_zone_scan_extension.lua:
+	-- 108-136; the last one finishes the zone or calls the servo skull back), then the scannable's
+	-- marker goes. Returns whether one was banked.
+	local function scan(zone, objective_name)
+		local scanned = false
+		for _, unit in ipairs(zone:selected_scannable_units() or {}) do
+			local scannable_extension = ScriptUnit.has_extension(unit, "mission_objective_zone_scannable_system")
+			if scannable_extension and scannable_extension:is_active() then
+				_log("scanning an objective unit for " .. objective_name)
+				zone:set_scanned(scannable_extension, Managers.player:local_player(1))
+				local target_extension = ScriptUnit.has_extension(unit, "mission_objective_target_system")
+				if target_extension then
+					target_extension:remove_unit_marker()
+				end
+				scanned = true
+			end
+		end
+		return scanned
+	end
+
+	-- The nearest unit to go to for the open main objectives: an interactable the player can use now,
+	-- from the objectives' own units (objective_units, mission_objective_base.lua:362-374,418) or the
+	-- level's interactees (ExtensionSystemBase.unit_to_extension_map extension_system_base.lua:90)
+	-- with an OBJECTIVE_INTERACTIONS type within INTERACT_RADIUS_SQ (ANYWHERE types at any distance);
+	-- failing that, an objective unit without interaction, which the player visits once so that the
+	-- level's volumes around it see the player. Scannables are left to scan.
+	local function choose(records, player_unit, position)
+		local interactor_extension = ScriptUnit.extension(player_unit, "interactor_system")
+		local best, best_distance, visit, visit_distance
+		local function consider(unit, extension, record)
+			local distance = Vector3.distance_squared(Unit.world_position(unit, 1), position)
+			if extension and (not best or distance < best_distance) then
+				best, best_distance = { unit = unit, extension = extension, record = record }, distance
+			elseif not extension and (not visit or distance < visit_distance) then
+				visit, visit_distance = { unit = unit, record = record }, distance
+			end
+		end
+
+		for _, record in ipairs(records) do
+			for unit in pairs(record.objective:objective_units()) do
+				if not state.used[unit] then
+					local extension = ScriptUnit.has_extension(unit, "interactee_system")
+					if not extension then
+						if not ScriptUnit.has_extension(unit, "mission_objective_zone_scannable_system") then
+							consider(unit, nil, record)
+						end
+					elseif interactor_extension:can_interact(unit, extension:interaction_type()) then
+						consider(unit, extension, record)
+					end
+				end
+			end
+		end
+		local interactees = Managers.state.extension:system("interactee_system"):unit_to_extension_map()
+		for unit, extension in pairs(interactees) do
+			local interaction_type = extension:interaction_type()
+			if OBJECTIVE_INTERACTIONS[interaction_type] and not state.used[unit]
+				and (ANYWHERE[interaction_type]
+					or Vector3.distance_squared(Unit.world_position(unit, 1), position) <= INTERACT_RADIUS_SQ)
+				and interactor_extension:can_interact(unit, interaction_type) then
+				consider(unit, extension, records[1])
+			end
+		end
+		return best or visit
+	end
+
+	-- An autopilot action restarts the stall wait of every open main objective.
+	local function acted(records)
+		for _, record in ipairs(records) do
+			record.progress_t = _clock
+		end
+	end
+
+	local function step()
+		local player_unit = _local_player_unit()
+		if not player_unit then
+			return false
+		end
+
+		-- Game modules; DMF mods share the game's require.
+		Component = Component or require("scripts/utilities/component")
+		NavQueries = NavQueries or require("scripts/utilities/nav_queries")
+		Pickups = Pickups or require("scripts/settings/pickup/pickups")
+		local records = {}
+		for _, record in ipairs(_objectives) do
+			local objective = record.objective
+			if not objective:is_side_mission() then
+				records[#records + 1] = record
+				-- Stage and progression (mission_objective_base.lua:478,490): a capture zone's timer,
+				-- a timed objective's clock and banked scans all move them.
+				local progress = objective:stage() + objective:progression()
+				if progress ~= record.progress then
+					record.progress, record.progress_t = progress, _clock
+				end
+			end
+		end
+
+		local pending = state.pending
+		if pending then
+			if _clock - pending.t < INTERACT_DELAY_S then
+				return true
+			end
+
+			state.pending = nil
+			acted(records)
+			if pending.extension then
+				local used = interact(player_unit, pending.unit, pending.extension)
+				_log(string.format("%s %s for %s", used and "used" or "could not use", pending.interaction_type,
+					pending.objective))
+			end
+			return true
+		end
+		if state.scan_t and _clock - state.scan_t < SCAN_INTERVAL_S then
+			return state.holding
+		end
+
+		state.scan_t, state.holding = _clock, false
+		local position = Unit.world_position(player_unit, 1)
+		collect_materials(player_unit, position)
+		if #records == 0 then
+			return false
+		end
+
+		-- The active zone of each open main objective (MissionObjectiveZoneSystem.current_active_zone
+		-- mission_objective_zone_system.lua:227-239). A capture zone counts the human players inside
+		-- its volume (mission_objective_zone_capture_extension.lua:344-386), so the player stands in
+		-- it, at the zone unit, until the zone ends; the objective's progression is its timer.
+		local zone_system = Managers.state.extension:system("mission_objective_zone_system")
+		for _, record in ipairs(records) do
+			local objective = record.objective
+			local zone = zone_system:current_active_zone(objective:name(), objective:group_id())
+			if zone and zone:is_capture_zone() then
+				if state.zone ~= zone or _clock - state.zone_t >= ZONE_TELEPORT_S then
+					if state.zone ~= zone then
+						_log("entering the capture zone of " .. objective:name())
+					end
+					state.zone, state.zone_t = zone, _clock
+					teleport_to(zone:unit())
+				end
+				state.holding = true
+				return true
+			elseif zone and zone:is_scanning_zone() and scan(zone, objective:name()) then
+				acted(records)
+			end
+		end
+		state.zone = nil
+
+		local target = choose(records, player_unit, position)
+		if not target then
+			return false
+		end
+
+		local objective_name = target.record.objective:name()
+		local interaction_type = target.extension and target.extension:interaction_type()
+		state.used[target.unit] = true
+		state.pending = { unit = target.unit, extension = target.extension, interaction_type = interaction_type,
+			objective = objective_name, t = _clock }
+		_log(interaction_type and string.format("going to %s for %s", interaction_type, objective_name)
+			or "visiting an objective unit of " .. objective_name)
+		teleport_to(target.unit)
+		acted(records)
+		return true
+	end
+
+	local function objective_ended(objective_name, pushed)
+		local list = pushed and state.autopilot or state.flow
+		list[#list + 1] = objective_name
+	end
+
+	-- The run's summary once the mission ended: the objectives the level flow and the autopilot
+	-- ended, and the materials the autopilot collected by type and size.
+	local function summary()
+		_log("objectives ended by the level flow: " .. (#state.flow > 0 and table.concat(state.flow, ", ") or "none"))
+		_log("objectives ended by the autopilot: "
+			.. (#state.autopilot > 0 and table.concat(state.autopilot, ", ") or "none"))
+		local parts = {}
+		for _, material in ipairs(MATERIAL_ORDER) do
+			local small, large = state.materials[material .. " small"] or 0, state.materials[material .. " large"] or 0
+			parts[#parts + 1] = string.format("%s=%d (small=%d large=%d)", material, small + large, small, large)
+		end
+		_log("materials collected " .. table.concat(parts, " "))
+	end
+
+	_run_extras = { step = step, objective_ended = objective_ended, summary = summary, reset = reset }
 end
 
 -- Every disabling state records its enemy in the disabled_character_state component and clears it
@@ -1647,7 +1967,7 @@ local function _advance_path(dt)
 		return
 	end
 
-	_path_distance = math.min(_path_distance + dt * RUN_THROUGH_SPEED, _path_total)
+	_path_distance = math.min(_path_distance + dt * MISSION.RUN_THROUGH_SPEED, _path_total)
 	local position = MainPathQueries.position_from_distance(_path_distance)
 	local player_unit = _local_player_unit()
 	if position and player_unit then
@@ -1661,7 +1981,7 @@ local function _advance_path(dt)
 end
 
 -- Testify's teleport_bots_forward_on_main_path_if_blocked (player_manager_testify.lua:100-150): a bot
--- that has moved less than the blocked distance for BOT_BLOCKED_S goes to the current path point,
+-- that has moved less than the blocked distance for MISSION.BOT_BLOCKED_S goes to the current path point,
 -- 1 up. Unlike Testify the timer restarts after a teleport, so a bot left at the same spot is not
 -- teleported every frame.
 local function _teleport_blocked_bots()
@@ -1671,9 +1991,9 @@ local function _teleport_blocked_bots()
 			-- longer hold a Vector3 at mod update time.
 			local position = Unit.world_position(player.player_unit, 1)
 			local stuck = _bots_stuck[player]
-			if not stuck or Vector3.distance_squared(stuck.position:unbox(), position) >= BOT_BLOCKED_DISTANCE_SQ then
+			if not stuck or Vector3.distance_squared(stuck.position:unbox(), position) >= MISSION.BOT_BLOCKED_DISTANCE_SQ then
 				_bots_stuck[player] = { position = Vector3Box(position), t = _clock }
-			elseif _clock - stuck.t > BOT_BLOCKED_S then
+			elseif _clock - stuck.t > MISSION.BOT_BLOCKED_S then
 				stuck.t = _clock
 				local target = MainPathQueries.position_from_distance(_path_distance)
 				if target then
@@ -1687,7 +2007,7 @@ local function _teleport_blocked_bots()
 end
 
 -- Testify's run_through_mission (combat_test_cases.lua:103-259) without the forced win: the level
--- flow ends the mission. Only a run-through that stalls RUN_THROUGH_END_GRACE_S past the path end
+-- flow ends the mission. Only a run-through that stalls MISSION.RUN_THROUGH_END_GRACE_S past the path end
 -- with no main objective left is completed by force.
 local function _run_through(dt)
 	local game_mode = Managers.state.game_mode
@@ -1701,6 +2021,7 @@ local function _run_through(dt)
 			_log(string.format("mission ended by %s (%s)", _completion_requested and "the forced completion"
 				or "the level flow", tostring(outcome)))
 			_log_mission_materials()
+			_run_extras.summary()
 			if outcome == "lost" then
 				if _plan.after_end == "quit" then
 					_quit("failed: mission lost")
@@ -1719,17 +2040,14 @@ local function _run_through(dt)
 	if not _run_through_t then
 		_start_run_through()
 	end
-	if not _materials_collected then
-		_collect_materials()
-	end
 	_protect_players()
-	if not _free_disabled_players() then
+	if not _free_disabled_players() and not _run_extras.step() then
 		_advance_path(dt)
 		_teleport_blocked_bots()
 	end
 	_push_stalled_objective()
 
-	if _path_end_t and _clock - _path_end_t >= RUN_THROUGH_END_GRACE_S and not _has_open_objective() then
+	if _path_end_t and _clock - _path_end_t >= MISSION.RUN_THROUGH_END_GRACE_S and not _has_open_objective() then
 		_completion_requested = true
 		_log("completing the mission (forced, run_through stalled)")
 		game_mode:complete_game_mode()
@@ -1792,8 +2110,37 @@ end
 -- stop_at=hub_mission: once the hub checks passed, start a SoloPlay mission from the hub.
 -- SoloPlay allows that unless a player hosts the session (SoloPlay.lua:343-353), and start_game
 -- then hosts the mission locally (:355-398); the mission is then detected and run as with
--- stop_at=mission.
+-- stop_at=mission. With board_mission the mission board starts it instead (_board.run), with
+-- havoc_mission the Havoc terminal (_board.run_havoc).
 local function _start_mission_from_hub()
+	if _plan.board_mission or _plan.havoc_mission then
+		local havoc = _plan.havoc_mission
+		-- Online the board's Play button queues party matchmaking (mission_board_view_logic.lua:515-521)
+		-- and the terminal's activates the account's Havoc order (havoc_play_view.lua:495-523); only
+		-- FullSoloOffline hosts the mission locally.
+		if not rawget(_G, "FULLSOLO_OFFLINE") then
+			_quit(havoc and "failed: havoc_mission needs FullSoloOffline (online the terminal activates the account's order)"
+				or "failed: board_mission needs FullSoloOffline (online the board matchmakes)")
+			return
+		end
+		if havoc then
+			-- Havoc unlocks at level 30 (player_progression_unlocks.lua:13).
+			local level = Managers.player:local_player(1):profile().current_level or 0
+			local needed = require(PROGRESSION_UNLOCKS_PATH).havoc_missions
+			if level < needed then
+				_quit(string.format("failed: havoc_mission needs operative level %d (level=%d)", needed, level))
+				return
+			end
+		end
+		-- Opened as the hub's board or terminal interaction opens it (view_interaction.lua:133-153).
+		_hub_phase, _board.step, _board.t = "board", "open", _clock
+		_log(havoc and "opening the havoc terminal" or "opening the mission board")
+		if not Managers.ui:open_view(havoc and _board.havoc_view or _board.view, nil, nil, nil, nil, { hub_interaction = true }) then
+			_quit(havoc and "failed: havoc_mission: the havoc terminal did not open"
+				or "failed: board_mission: the mission board did not open")
+		end
+		return
+	end
 	local solo_play = get_mod("SoloPlay")
 	if not (solo_play and solo_play.start_game and solo_play.can_start_game) then
 		_quit("failed: SoloPlay is not loaded")
@@ -1813,7 +2160,8 @@ end
 local function _start_next_mission()
 	_mission_start_t, _mission_ended, _completion_requested, _invulnerable_applied = nil, nil, nil, nil
 	_companion_reported = nil
-	_mission_outcome, _materials_collected, _flow_end_logged = nil, nil, nil
+	_mission_outcome, _flow_end_logged = nil, nil
+	_run_extras.reset()
 	_objectives, _bots_stuck, _protected_units, _disables = {}, {}, {}, {}
 	_run_through_t, _path_distance, _path_total, _path_end_t = nil, nil, nil, nil
 	_hub_return_menu_seen, _hub_return_reached, _main_menu_since_t, _last_menu_action_t = nil, nil, nil, nil
@@ -1823,7 +2171,7 @@ end
 -- A view that did not open is reported; only the credits vendor and the inventory fail the run.
 local function _hub_view_failed(view_name, reason)
 	_log(string.format("hub view %s failed (%s)", view_name, reason))
-	if view_name == HUB_VENDOR_VIEW or view_name == HUB_INVENTORY_VIEW then
+	if view_name == HUB.VENDOR_VIEW or view_name == HUB.INVENTORY_VIEW then
 		_hub_failure = _hub_failure or string.format("hub view %s (%s)", view_name, reason)
 	end
 	_hub_step = "next_view"
@@ -1909,8 +2257,8 @@ local function _run_contracts()
 		contract = { step = "open", t = _clock, rerolls = 0 }
 		_contract = contract
 		if _contracts_blocked then
-			_contract_failed("contract failed (" .. CONTRACTS_VIEW .. " blocked)")
-		elseif not Managers.ui:open_view(CONTRACTS_VIEW, nil, nil, nil, nil, { hub_interaction = true }) then
+			_contract_failed("contract failed (" .. CONTRACTS.VIEW .. " blocked)")
+		elseif not Managers.ui:open_view(CONTRACTS.VIEW, nil, nil, nil, nil, { hub_interaction = true }) then
 			_contract_failed("contract failed (open_view refused)")
 		end
 		return false
@@ -1918,22 +2266,22 @@ local function _run_contracts()
 
 	local ui_manager = Managers.ui
 	if contract.step == "open" then
-		local view = _view_active(CONTRACTS_VIEW) and ui_manager:view_instance(CONTRACTS_VIEW)
+		local view = _view_active(CONTRACTS.VIEW) and ui_manager:view_instance(CONTRACTS.VIEW)
 		local button = view and view._button_widgets and view._button_widgets[1]
 		if button then
 			button.content.hotspot.pressed_callback()
 			contract.step, contract.t = "fetch", _clock
-		elseif _clock - contract.t >= CONTRACT_WAIT_S then
-			_contract_failed(string.format("contract failed (%s not active after %d s)", CONTRACTS_VIEW, CONTRACT_WAIT_S))
+		elseif _clock - contract.t >= CONTRACTS.WAIT_S then
+			_contract_failed(string.format("contract failed (%s not active after %d s)", CONTRACTS.VIEW, CONTRACTS.WAIT_S))
 		end
 	elseif contract.step == "fetch" then
-		local tab = ui_manager:view_instance(CONTRACTS_TAB_VIEW)
+		local tab = ui_manager:view_instance(CONTRACTS.TAB_VIEW)
 		local data = tab and tab._contract_data
 		if data then
 			contract.data, contract.step = data, "reroll"
 			_log_contract(data)
-		elseif _clock - contract.t >= CONTRACT_WAIT_S then
-			_contract_failed(string.format("contract failed (no contract after %d s)", CONTRACT_WAIT_S))
+		elseif _clock - contract.t >= CONTRACTS.WAIT_S then
+			_contract_failed(string.format("contract failed (no contract after %d s)", CONTRACTS.WAIT_S))
 		end
 	elseif contract.step == "reroll" then
 		local reroll = contract.reroll
@@ -1960,10 +2308,296 @@ local function _run_contracts()
 			contract.step = "close"
 		end
 	elseif contract.step == "close" then
-		ui_manager:close_view(CONTRACTS_VIEW) -- ui_manager.lua:643-645
+		ui_manager:close_view(CONTRACTS.VIEW) -- ui_manager.lua:643-645
 		contract.step = "done"
 	end
 	return contract.step == "done"
+end
+
+-- buy_cosmetic: opens the cosmetics vendor as its hub interaction does and presses its character
+-- cosmetics option (the option button's hotspot callback, as for contracts), which opens the
+-- operative's archetype tab (cosmetics_vendor_background_view_definitions.lua:519-545). The tab view
+-- fetches the credits cosmetics store and marks an item offer owned when its gear id is in the
+-- operative's gear (cosmetics_vendor_view.lua:681-743) before it sets _offers
+-- (vendor_view_base.lua:256-266). The cheapest active item offer in credits within the credits
+-- wallet (StoreService.combined_wallets, store_service.lua:366-382) is bought through the view's own
+-- purchase (CosmeticsVendorView._purchase_item cosmetics_vendor_view.lua:745-790; the purchase button
+-- requires active and affordable, vendor_view_base.lua:100-118), whose result items are gear
+-- (offer.lua:85-93). The item is then equipped as _start_equip does. Before buying, the operative's
+-- equipped cosmetics are echoed by master id (profile.loadout, master_items.lua:164-215), so a later
+-- run shows that a bought cosmetic stayed equipped.
+--
+-- Then the weapon cosmetics: back to the vendor's options as the back input does
+-- (VendorInteractionViewBase._handle_back_pressed vendor_interaction_view_base.lua:248-293 closes the
+-- tab view), and its second option, weapon cosmetics, is pressed: the same tab view on the weapon
+-- cosmetics store (cosmetics_vendor_background_view_definitions.lua:342-354,547-581). The cheapest
+-- such offer whose skin fits an equipped ranged or melee weapon is bought the same way; a skin fits
+-- when its master item's weapon_template_restriction holds the weapon's weapon_template, as the
+-- inventory's weapon cosmetics view filters (inventory_weapon_cosmetics_view.lua:868-877). It is
+-- applied as that view applies a skin on exit (Items.equip_weapon_skin items.lua:1180-1186 from
+-- _equip_items_on_server inventory_weapon_cosmetics_view.lua:202-264, the skin an inventory item
+-- instance, MasterItems.get_item_instance master_items.lua:306), then the profile refresh of
+-- _start_equip. With a trinket in the operative's inventory (GearService.fetch_inventory
+-- gear_service.lua:250-301, items in a slot_trinket* slot) the one with the lowest gear id goes
+-- on the skinned weapon the same way (Items.equip_weapon_trinket items.lua:1199-1209, which finds the
+-- attach point from the weapon and its skin) and is read back with Items.get_current_equipped_trinket
+-- (items.lua:571-585). Which weapon and which trinket are the autopilot's own choice.
+-- Every hub visit echoes the equipped weapons' skin override and trinket, so a later run shows that
+-- they stayed.
+do
+	local VIEW = "cosmetics_vendor_background_view"
+	local TAB_VIEW = "cosmetics_vendor_view"
+	local WAIT_S = 10 -- for each view, option and store to answer
+	-- The character cosmetic slots its items go to (master items' slots, items of type
+	-- GEAR_HEAD/UPPERBODY/LOWERBODY/EXTRA_COSMETIC), and the weapon slots skins go on.
+	local SLOTS = { "slot_gear_head", "slot_gear_upperbody", "slot_gear_lowerbody", "slot_gear_extra_cosmetic" }
+	local WEAPON_SLOTS = { "slot_primary", "slot_secondary" }
+	-- { step = "open"|"offers"|"buying"|"equipping"|"weapon_back"|"weapon_option"|"weapon_offers"|"weapon_buying"
+	-- |"close"|"done", t, text, master_id, slot, tab, failure }; tab is the character cosmetics tab view.
+	local state
+
+	local function failed(reason)
+		state.failure, state.step = "buy_cosmetic failed (" .. reason .. ")", "close"
+		_log(state.failure)
+	end
+
+	-- The profile refresh _start_equip sends after an equip.
+	local function profile_changed()
+		local player = Managers.player:local_player(1)
+		local connection = Managers.connection
+		if connection:is_host() then
+			Managers.profile_synchronization:synchronizer_host():profile_changed(player:peer_id(), player:local_player_id())
+		elseif connection:is_client() then
+			connection:send_rpc_server("rpc_notify_profile_changed", player:local_player_id())
+		end
+	end
+
+	-- The weapon skin override of an inventory item instance (its gear's masterDataInstance.overrides,
+	-- master_items.lua:126-137) and its trinket.
+	local function weapon_cosmetics(Items, item)
+		local gear = item.gear
+		local overrides = gear and gear.masterDataInstance and gear.masterDataInstance.overrides
+		return tostring(overrides and overrides.slot_weapon_skin or "none"),
+			tostring(Items.get_current_equipped_trinket(item) or "none")
+	end
+
+	local function log_weapons()
+		local Items = require("scripts/utilities/items")
+		local profile = Managers.player:local_player(1):profile()
+		local loadout = profile and profile.loadout or {}
+		for _, slot in ipairs(WEAPON_SLOTS) do
+			local item = loadout[slot]
+			if item then
+				local skin, trinket = weapon_cosmetics(Items, item)
+				_log(string.format("weapon %s=%s skin=%s trinket=%s", slot, tostring(item.name), skin, trinket))
+			end
+		end
+	end
+
+	-- The cheapest active unowned item offer in credits within the balance that fits.
+	local function cheapest(tab, offers, balance, fits)
+		local chosen, index
+		for i, offer in ipairs(offers) do
+			local price = offer.price.amount
+			if offer.sku.category == "item_instance" and offer.state == "active" and price.type == "credits"
+				and price.amount <= balance and not tab:is_item_owned(offer.description.gearId)
+				and (not chosen or price.amount < chosen.price.amount.amount) and fits(offer) then
+				chosen, index = offer, i
+			end
+		end
+		return chosen, index
+	end
+
+	-- The tab's offers once its store answered; a failure after WAIT_S. The weapon tab is a new
+	-- instance of the same view, so the character tab's instance does not count.
+	local function offers_shown(what)
+		local tab = _view_active(TAB_VIEW) and Managers.ui:view_instance(TAB_VIEW)
+		local offers = tab and tab ~= state.tab and tab._offers
+		if offers then
+			local owned = 0
+			for _, offer in ipairs(offers) do
+				owned = offer.state == "owned" and owned + 1 or owned
+			end
+			_log(string.format("%s offers=%d owned=%d", what, #offers, owned))
+			return tab, offers
+		elseif _clock - state.t >= WAIT_S then
+			failed(string.format("no %s offers after %d s", what, WAIT_S))
+		end
+	end
+
+	local function buy_character_cosmetic(tab, offers)
+		state.step, state.tab = "buying", tab
+		Managers.data_service.store:combined_wallets():next(function(wallets)
+			local balance = _wallet_amount(wallets, "credits") or 0
+			local chosen, index = cheapest(tab, offers, balance, function() return true end)
+			if not chosen then
+				failed(string.format("no affordable unowned item offer of %d (credits=%d)", #offers, balance))
+				return
+			end
+			state.text = string.format("offer %d of %d price=%d credits=%d master=%s", index, #offers,
+				chosen.price.amount.amount, balance, tostring(chosen.description.id))
+			tab:_purchase_item(chosen)
+			return tab._purchase_promise:next(function(result)
+				local item = result.items[1]
+				local slot = item and item.slots and item.slots[1]
+				_log(string.format("bought cosmetic %s; items=%d", state.text, #result.items))
+				if not slot then
+					failed("bought cosmetic has no slot")
+					return
+				end
+				state.slot, state.master_id, state.step = slot, item.masterDataInstance.id, "equipping"
+				local character_id = Managers.player:local_player(1):character_id()
+				return Managers.data_service.profiles:equip_items_in_slots(character_id, { [slot] = item.uuid }, {})
+					:next(function()
+						profile_changed()
+						_log(string.format("equipped cosmetic master=%s in %s", tostring(state.master_id), slot))
+						state.step, state.t = "weapon_back", _clock
+					end)
+			end)
+		end):catch(function(error)
+			failed(_short_reason(error))
+		end)
+	end
+
+	-- The trinket with the lowest gear id in the operative's inventory goes on the skinned weapon.
+	local function apply_trinket(MasterItems, Items, weapon)
+		local character_id = Managers.player:local_player(1):character_id()
+		return Managers.data_service.gear:fetch_inventory(character_id):next(function(items)
+			local trinket
+			for gear_id, item in pairs(items or {}) do
+				local slot = item.slots and item.slots[1]
+				if slot and slot:find("^slot_trinket") and (not trinket or gear_id < trinket.gear_id) then
+					trinket = item
+				end
+			end
+			if not trinket then
+				_log("no trinket in the inventory; none applied")
+				state.step = "close"
+				return
+			end
+			return Items.equip_weapon_trinket(weapon, trinket):next(function(result)
+				profile_changed()
+				local applied = result and result.item and MasterItems.get_item_instance(result.item, weapon.gear_id)
+				local _, equipped = weapon_cosmetics(Items, applied or weapon)
+				_log(string.format("applied trinket master=%s on %s (equipped trinket=%s)", tostring(trinket.name),
+					tostring(weapon.name), equipped))
+				state.step = "close"
+			end)
+		end)
+	end
+
+	local function buy_weapon_skin(tab, offers)
+		state.step = "weapon_buying"
+		local MasterItems, Items = require("scripts/backend/master_items"), require("scripts/utilities/items")
+		local profile = Managers.player:local_player(1):profile()
+		local loadout = profile and profile.loadout or {}
+		local weapons = {}
+		for _, slot in ipairs(WEAPON_SLOTS) do
+			weapons[#weapons + 1] = loadout[slot]
+		end
+		-- The equipped weapon the skin fits, if any.
+		local function fitting_weapon(offer)
+			local skin = MasterItems.get_item(offer.description.id)
+			local restriction = skin and skin.weapon_template_restriction
+			for _, weapon in ipairs(restriction and weapons or {}) do
+				for _, template in ipairs(restriction) do
+					if template == weapon.weapon_template then
+						return weapon
+					end
+				end
+			end
+		end
+		Managers.data_service.store:combined_wallets():next(function(wallets)
+			local balance = _wallet_amount(wallets, "credits") or 0
+			local chosen, index = cheapest(tab, offers, balance, fitting_weapon)
+			if not chosen then
+				failed(string.format("no affordable unowned weapon skin for the equipped weapons of %d (credits=%d)", #offers,
+					balance))
+				return
+			end
+			local weapon = fitting_weapon(chosen)
+			_log(string.format("buying weapon skin offer %d of %d price=%d credits=%d master=%s for %s", index, #offers,
+				chosen.price.amount.amount, balance, tostring(chosen.description.id), tostring(weapon.name)))
+			tab:_purchase_item(chosen)
+			return tab._purchase_promise:next(function(result)
+				local gear = result.items[1]
+				if not gear then
+					failed("bought weapon skin has no item")
+					return
+				end
+				local skin = MasterItems.get_item_instance(gear, gear.uuid)
+				return Items.equip_weapon_skin(weapon, skin):next(function(skin_result)
+					profile_changed()
+					_log(string.format("applied weapon skin master=%s on %s", tostring(gear.masterDataInstance.id),
+						tostring(weapon.name)))
+					local skinned = skin_result and skin_result.item and MasterItems.get_item_instance(skin_result.item, weapon.gear_id)
+					return apply_trinket(MasterItems, Items, skinned or weapon)
+				end)
+			end)
+		end):catch(function(error)
+			failed(_short_reason(error))
+		end)
+	end
+
+	local function run()
+		local ui_manager = Managers.ui
+		if not state then
+			state = { step = "open", t = _clock }
+			local profile = Managers.player:local_player(1):profile()
+			local parts = {}
+			for i, slot in ipairs(SLOTS) do
+				local item = profile and profile.loadout and profile.loadout[slot]
+				parts[i] = slot .. "=" .. tostring(item and item.name or "none")
+			end
+			_log("cosmetics equipped " .. table.concat(parts, " "))
+			if not ui_manager:open_view(VIEW, nil, nil, nil, nil, { hub_interaction = true }) then
+				failed("open_view refused")
+			end
+			return false
+		end
+
+		local view = _view_active(VIEW) and ui_manager:view_instance(VIEW)
+		if state.step == "open" or state.step == "weapon_option" then
+			-- The character cosmetics option first, the weapon cosmetics option once the first tab closed.
+			local index = state.step == "open" and 1 or 2
+			local button = view and view._button_widgets and view._button_widgets[index]
+			if button and not (index == 2 and _view_active(TAB_VIEW)) then
+				button.content.hotspot.pressed_callback()
+				state.step, state.t = index == 1 and "offers" or "weapon_offers", _clock
+			elseif _clock - state.t >= WAIT_S then
+				failed(string.format("%s option %d not shown after %d s", VIEW, index, WAIT_S))
+			end
+		elseif state.step == "offers" then
+			local tab, offers = offers_shown("cosmetics")
+			if tab then
+				buy_character_cosmetic(tab, offers)
+			end
+		elseif state.step == "weapon_back" then
+			if not view then
+				failed(VIEW .. " closed before the weapon cosmetics")
+			else
+				view:_handle_back_pressed()
+				state.step, state.t = "weapon_option", _clock
+			end
+		elseif state.step == "weapon_offers" then
+			local tab, offers = offers_shown("weapon cosmetics")
+			if tab then
+				buy_weapon_skin(tab, offers)
+			end
+		elseif state.step == "close" then
+			ui_manager:close_view(VIEW) -- ui_manager.lua:643-645
+			state.step = "done"
+		end
+		return state.step == "done"
+	end
+
+	-- run is true once done; failure is the hub failure, if any.
+	_cosmetic = {
+		run = run,
+		done = function() return state ~= nil and state.step == "done" end,
+		failure = function() return state and state.failure end,
+		log_weapons = log_weapons,
+	}
 end
 
 local function _talents_failed(reason)
@@ -1991,7 +2625,7 @@ local function _talent_builder(player, layout, tiers)
 	return setmetatable({ _active_layout = layout, _node_widget_tiers = tiers, _incompatible_talents = incompatible,
 		_player_mode = true, _preview_player = player, _is_own_player = true, _node_widgets = widgets,
 		_widgets_by_name = widgets_by_name, _setup_tooltip_info = skip, _increase_render_priority_of_node = skip,
-		_play_sound = skip, _update_base_talent_loadout_presentation = skip }, require(TALENT_BUILDER_VIEW_PATH))
+		_play_sound = skip, _update_base_talent_loadout_presentation = skip }, require(TALENTS.BUILDER_VIEW_PATH))
 end
 
 -- The first node in layout order that a left press takes: never a start node
@@ -2037,8 +2671,8 @@ local function _start_talents()
 	if not layout_path then
 		return _talents_failed("no talent layout for " .. tostring(archetype.name))
 	end
-	local TalentLayoutParser = require(TALENT_LAYOUT_PARSER_PATH)
-	local ProfileUtils = require(PROFILE_UTILS_PATH)
+	local TalentLayoutParser = require(TALENTS.LAYOUT_PARSER_PATH)
+	local ProfileUtils = require(TALENTS.PROFILE_UTILS_PATH)
 	local layout = require(layout_path)
 	local preset_id = ProfileUtils.get_active_profile_preset_id()
 	local preset = preset_id and ProfileUtils.get_profile_preset(preset_id)
@@ -2107,14 +2741,14 @@ local function _run_talents()
 	elseif talents.step == "sync" then
 		local profile = Managers.player:local_player(1):profile()
 		local shown = _profile_tiers(profile)
-		local points = require(TALENT_LAYOUT_PARSER_PATH).node_points_spent(talents.layout, talents.tiers)
+		local points = require(TALENTS.LAYOUT_PARSER_PATH).node_points_spent(talents.layout, talents.tiers)
 		if _same_tiers(shown, talents.tiers) then
 			talents.step, talents.saved = "done", true
 			_log(string.format("talents saved points=%d/%d nodes=%d added=%d", points, talents.max_points,
 				_count_keys(talents.tiers), talents.added))
-		elseif _clock - talents.t >= TALENT_SYNC_WAIT_S then
+		elseif _clock - talents.t >= TALENTS.SYNC_WAIT_S then
 			_talents_failed(string.format("profile shows nodes=%d after %d s, saved nodes=%d points=%d",
-				_count_keys(shown), TALENT_SYNC_WAIT_S, _count_keys(talents.tiers), points))
+				_count_keys(shown), TALENTS.SYNC_WAIT_S, _count_keys(talents.tiers), points))
 		end
 	end
 	return talents.step == "done"
@@ -2156,20 +2790,30 @@ do
 	-- (view_element_wintrack.lua:458-488,1069), claims it as backend tier index - 1 when the points
 	-- also reach the tier's xpLimit (penance_overview_view.lua:1950-1987, xpLimit :1641,1667) and
 	-- then offers the next. Without a state the view adds no points, so nothing is claimable.
+	-- Returns the claimable tiers and, when there is none, why: the next tier's backend number and the
+	-- experience it needs by both rules, or that every tier is claimed.
 	local function claimable_track_tiers(track, track_state)
 		local tiers, claimable = track and track.tiers or {}, {}
 		local state = track_state.state
 		if not state then
-			return claimable
+			return claimable, "no track state xp"
 		end
 		local points = math.min(state.xpTracked or 0, POINTS_PER_TIER * #tiers)
-		for index = state.rewarded + 2, #tiers do
+		local next_index = state.rewarded + 2
+		for index = next_index, #tiers do
 			if POINTS_PER_TIER * index > points or tiers[index].xpLimit > points then
 				break
 			end
 			claimable[#claimable + 1] = index - 1
 		end
-		return claimable
+		if #claimable > 0 then
+			return claimable
+		end
+		if next_index > #tiers then
+			return claimable, string.format("xp=%d, all %d tiers claimed", state.xpTracked or 0, #tiers)
+		end
+		return claimable, string.format("xp=%d, tier %d needs %d", state.xpTracked or 0, next_index - 1,
+			math.max(POINTS_PER_TIER * next_index, tiers[next_index].xpLimit))
 	end
 
 	-- Claims the next penance bundle, then the next track tier, one at a time as the view's claims
@@ -2214,12 +2858,16 @@ do
 					return failed(string.format("track tier %d returned no rewards", tier))
 				end
 				local Items = require("scripts/utilities/items")
+				local names = {}
 				for _, reward in pairs(rewards) do
 					if reward.type == "item" then
 						Items.register_track_reward(reward, true)
+						names[#names + 1] = tostring(reward.id)
 					end
 				end
-				_log(string.format("penance track tier %d claimed", tier))
+				table.sort(names)
+				_log(string.format("penance track tier %d claimed items=%s", tier,
+					#names > 0 and table.concat(names, ",") or "none"))
 				claim_next()
 			end):catch(function(error)
 				failed(string.format("track tier %d: %s", tier, _short_reason(error)))
@@ -2244,8 +2892,12 @@ do
 			if not track_state then
 				return failed("no penance track state")
 			end
-			penances.tiers = claimable_track_tiers(penances.track, track_state)
+			local why
+			penances.tiers, why = claimable_track_tiers(penances.track, track_state)
 			_log(string.format("penances claimable=%d track_tiers=%d", #penances.bundles, #penances.tiers))
+			if why then
+				_log("penance track no tier reachable (" .. why .. ")")
+			end
 			penances.step = "claim"
 			claim_next()
 		end):catch(function(error)
@@ -2261,12 +2913,114 @@ do
 	end
 end
 
+-- board_mission: in the open mission board, select the first unlocked common mission of the page the
+-- board shows (lowest displayIndex) and start it with the view's own Play callback
+-- (mission_board_view.lua:1862-1892) once the view enables Play (_refresh_issue :863-889, issues
+-- :1066-1102). The callback closes the view only when the start went through (:1882-1891); once it
+-- closed, the mission is detected and run as with stop_at=mission. A view still open after step_s
+-- fails the run.
+_board.run = function()
+	local view = _view_active(_board.view) and Managers.ui:view_instance(_board.view)
+	if _board.step == "started" and not view then
+		_hub_phase, _board.step, _board.mission = nil, nil, nil
+		return
+	elseif _clock - _board.t >= _board.step_s then
+		local what = _board.step == "open" and "the board showed no missions"
+			or _board.step == "pick" and "no unlocked common mission on the board page"
+			or _board.step == "started" and "the board stayed open after Play"
+			or "Play stayed disabled (" .. tostring(view and view._current_issue_key) .. ")"
+		_quit(string.format("failed: board_mission: %s after %d s", what, _board.step_s))
+		return
+	elseif not view or _board.step == "started" then
+		return
+	elseif _board.step == "open" then
+		-- Set once the board fetch resolved (mission_board_view.lua:1232-1239).
+		if view._has_synced_missions_data then
+			_board.step, _board.t = "pick", _clock
+		end
+		return
+	elseif _board.step == "pick" then
+		-- The page's missions by id (mission_board_view.lua:1238,1291-1297); is_mission_locked as the
+		-- view asks it (:1098). A mission without displayIndex comes last.
+		local logic, best = view._mission_board_logic, nil
+		for _, mission in pairs(view._filtered_missions or {}) do
+			if mission.category == "common" and not logic:is_mission_locked(mission, mission.campaign)
+				and (not best or (mission.displayIndex or math.huge) < (best.displayIndex or math.huge)) then
+				best = mission
+			end
+		end
+		if best then
+			view:set_selected_mission(best.id) -- mission_board_view.lua:1392-1394
+			_board.step, _board.t, _board.mission = "ready", _clock, best
+		end
+		return
+	elseif not view.can_start_mission then
+		return
+	end
+
+	local mission = _board.mission
+	_log(string.format("board mission started (map=%s challenge=%s resistance=%s circumstance=%s side_mission=%s"
+		.. " credits=%s xp=%s)", mission.map, tostring(mission.challenge), tostring(mission.resistance),
+		tostring(mission.circumstance), tostring(mission.sideMission or "none"), tostring(mission.credits), tostring(mission.xp)))
+	_board.step, _board.t, _board.mission = "started", _clock, nil
+	view:_callback_start_selected_mission()
+end
+
+-- havoc_mission: in the open Havoc terminal, once the view fetched the operative's order it is in
+-- state "key" (havoc_background_view.lua:358-416; "no_key" or "off_cadence" have no mission to
+-- start) and its key option opens HavocPlayView as the active tab view (:205-219, the option's tab
+-- havoc_background_view_definitions.lua:206-275, set_active_view_instance
+-- tabbed_menu_view_base.lua:132-133). Play is pressed through the play view's own callback once the
+-- view enables its button (_update_can_play havoc_play_view.lua:795-871, the callback's checks
+-- :495-498); a started mission closes the terminal (:511-523, on_back_pressed :644-664). The mission
+-- is then detected as for board_mission. The order's rank and charges come from the order the view
+-- shows (havoc_order.data.rank, havoc_order.charges; havoc_play_view.lua:123-142).
+_board.run_havoc = function()
+	local view = _view_active(_board.havoc_view) and Managers.ui:view_instance(_board.havoc_view)
+	local play = view and view._active_view_instance
+	local button = play and play._widgets_by_name and play._widgets_by_name.play_button
+	if _board.step == "started" and not view then
+		_hub_phase, _board.step = nil, nil
+		return
+	elseif view and _board.step == "open" and view._current_state and view._current_state ~= "key" then
+		_quit(string.format("failed: havoc_mission: the havoc terminal has no order to play (state=%s)", view._current_state))
+		return
+	elseif _clock - _board.t >= _board.step_s then
+		local info = play and play._widgets_by_name and play._widgets_by_name.play_button_disabled_info
+		local what = _board.step == "open" and "the havoc terminal showed no order"
+			or _board.step == "started" and "the havoc terminal stayed open after Play"
+			or "Play stayed disabled (" .. tostring(info and info.content and info.content.text) .. ")"
+		_quit(string.format("failed: havoc_mission: %s after %d s", what, _board.step_s))
+		return
+	elseif not view or _board.step == "started" then
+		return
+	elseif _board.step == "open" then
+		if view._current_state == "key" and button then
+			_board.step, _board.t = "ready", _clock
+		end
+		return
+	elseif not (play.can_start_mission and button.content.hotspot.disabled == false) then
+		return
+	end
+
+	local order = view.havoc_order
+	_log(string.format("havoc mission started (rank=%s charges=%s)", tostring(order and order.data and order.data.rank),
+		tostring(order and order.charges)))
+	_board.step, _board.t = "started", _clock
+	play:_cb_on_mission_start()
+end
+
 local function _run_hub()
+	if _hub_phase == "board" then
+		(_plan.havoc_mission and _board.run_havoc or _board.run)()
+		return
+	end
 	if _hub_phase == "launching" then
 		if _game_mode_name() == "hub" and _local_player_unit() then
 			_hub_phase, _hub_reached_t, _hub_step = "in_hub", _clock, "journey"
-			_hub_views, _hub_view_index = { HUB_VENDOR_VIEW }, 0
+			_hub_views, _hub_view_index = { HUB.VENDOR_VIEW }, 0
 			_log("hub reached")
+			_cosmetic.log_weapons()
 		end
 		return
 	end
@@ -2278,29 +3032,29 @@ local function _run_hub()
 		-- asks it for each facility (view_interaction.lua:97-104).
 		if mission_board:has_cached_progression_data() then
 			local PlayerProgressionUnlocks = require("scripts/settings/player/player_progression_unlocks")
-			_hub_views = { HUB_VENDOR_VIEW }
-			for _, view_name in ipairs(HUB_FACILITIES) do
+			_hub_views = { HUB.VENDOR_VIEW }
+			for _, view_name in ipairs(HUB.FACILITIES) do
 				local block_reason = mission_board:get_block_reason("hub_facility",
-					PlayerProgressionUnlocks[HUB_FACILITY_UNLOCKS[view_name]])
+					PlayerProgressionUnlocks[HUB.FACILITY_UNLOCKS[view_name]])
 				if block_reason then
 					_log(string.format("hub facility %s blocked (%s)", view_name, block_reason))
 				else
 					_log(string.format("hub facility %s unlocked", view_name))
 				end
-				if view_name == CONTRACTS_VIEW and _plan.contracts then
+				if view_name == CONTRACTS.VIEW and _plan.contracts then
 					-- The contracts step opens it.
 					_contracts_blocked = block_reason
-				elseif view_name ~= HUB_VENDOR_VIEW and not block_reason then
+				elseif view_name ~= HUB.VENDOR_VIEW and not block_reason then
 					_hub_views[#_hub_views + 1] = view_name
 				end
 			end
-		elseif _clock - _hub_reached_t < HUB_JOURNEY_WAIT_S then
+		elseif _clock - _hub_reached_t < HUB.JOURNEY_WAIT_S then
 			return
 		else
 			_log("hub journey data missing")
 			_hub_failure = _hub_failure or "hub journey data missing"
 		end
-		_hub_views[#_hub_views + 1] = HUB_INVENTORY_VIEW
+		_hub_views[#_hub_views + 1] = HUB.INVENTORY_VIEW
 		_hub_step = "wallet"
 		_start_state_report()
 		return
@@ -2348,6 +3102,11 @@ local function _run_hub()
 			_hub_step = "next_view"
 		end
 		return
+	elseif _hub_step == "next_view" and _plan.buy_cosmetic and not _cosmetic.done() then
+		if _cosmetic.run() then
+			_hub_failure = _hub_failure or _cosmetic.failure()
+		end
+		return
 	elseif _hub_step == "next_view" then
 		-- Opens each view as ViewInteraction._start does without its first-visit video
 		-- (view_interaction.lua:133-153; UIManager.open_view ui_manager.lua:591-621 returns false
@@ -2357,7 +3116,7 @@ local function _run_hub()
 		local view_name = _hub_views[_hub_view_index]
 		if view_name then
 			_hub_step, _hub_step_t = "open", _clock
-			local context = view_name ~= HUB_INVENTORY_VIEW and { hub_interaction = true } or nil
+			local context = view_name ~= HUB.INVENTORY_VIEW and { hub_interaction = true } or nil
 			if not Managers.ui:open_view(view_name, nil, nil, nil, nil, context) then
 				_hub_view_failed(view_name, "open_view refused")
 			end
@@ -2369,14 +3128,14 @@ local function _run_hub()
 		if _view_active(view_name) then
 			_log(string.format("hub view %s opened", view_name))
 			_hub_step, _hub_step_t = "shown", _clock
-		elseif _clock - _hub_step_t >= HUB_VIEW_WAIT_S then
-			_hub_view_failed(view_name, string.format("not active after %d s", HUB_VIEW_WAIT_S))
+		elseif _clock - _hub_step_t >= HUB.VIEW_WAIT_S then
+			_hub_view_failed(view_name, string.format("not active after %d s", HUB.VIEW_WAIT_S))
 		end
 		return
 	elseif _hub_step == "shown" then
 		local view_name = _hub_views[_hub_view_index]
-		local shown_s = view_name == HUB_VENDOR_VIEW and HUB_VIEW_SHOWN_S
-			or view_name == HUB_INVENTORY_VIEW and HUB_INVENTORY_SHOWN_S or HUB_FACILITY_SHOWN_S
+		local shown_s = view_name == HUB.VENDOR_VIEW and HUB.VIEW_SHOWN_S
+			or view_name == HUB.INVENTORY_VIEW and HUB.INVENTORY_SHOWN_S or HUB.FACILITY_SHOWN_S
 		if _clock - _hub_step_t >= shown_s then
 			Managers.ui:close_view(view_name) -- ui_manager.lua:643-645
 			_hub_step = "next_view"
@@ -2455,6 +3214,7 @@ local function _return_to_hub()
 	elseif _game_mode_name() == "hub" and _local_player_unit() then
 		_hub_return_reached = true
 		_log("hub reached")
+		_cosmetic.log_weapons()
 		_log(string.format("mission %d of %d ended (%s)", _missions_ended, _plan.missions,
 			_mission_outcome or "outcome unknown"))
 		_start_state_report()
@@ -2465,8 +3225,8 @@ local function _return_to_hub()
 			_log("reached the main menu; waiting for the hub")
 		end
 		_main_menu_since_t = _main_menu_since_t or _clock
-		if _clock - _main_menu_since_t >= HUB_RETURN_MENU_S then
-			_quit(string.format("failed: main menu open for %d s, hub not reached", HUB_RETURN_MENU_S))
+		if _clock - _main_menu_since_t >= HUB.RETURN_MENU_S then
+			_quit(string.format("failed: main menu open for %d s, hub not reached", HUB.RETURN_MENU_S))
 		end
 		return
 	end
@@ -2566,7 +3326,7 @@ function mod.on_game_state_changed(status, state)
 	-- Between the main menu and the end of the hub checks only loading and gameplay states belong
 	-- to the run; anything else (StateError, a fall back to StateMainMenu) ends it.
 	if _plan and not _finished and (_hub_phase == "launching" or _hub_phase == "in_hub") then
-		if status == "enter" and not HUB_PATH_STATES[state] and not state:find("^Gameplay") then
+		if status == "enter" and not HUB.PATH_STATES[state] and not state:find("^Gameplay") then
 			_log("hub run entered " .. state)
 			_quit("failed: hub run left the path (" .. state .. ")")
 		end
@@ -2584,7 +3344,7 @@ function mod.on_game_state_changed(status, state)
 		if _plan.after_end == "quit" then
 			_quit("mission ended")
 		else
-			-- Give the game MENU_RETRY_S to enter StateGameScore before the first leave.
+			-- Give the game MENU.RETRY_S to enter StateGameScore before the first leave.
 			_last_menu_action_t = _clock
 			_main_menu_since_t = nil
 		end
@@ -2625,32 +3385,42 @@ if _plan then
 	elseif _plan.craft and not _plan.buy_offer then
 		_plan_refusal = "craft needs buy_offer"
 	-- Hadron is a hub facility; the crafting runs in the hub's purchase step.
-	elseif _plan.craft and not HUB_STOPS[_plan.stop_at] then
+	elseif _plan.craft and not HUB.STOPS[_plan.stop_at] then
 		_plan_refusal = "craft needs stop_at=hub or hub_mission"
 	-- A sacrifice destroys the item, so nothing can craft or equip it afterwards.
 	elseif sacrifice_at and sacrifice_at < #craft then
 		_plan_refusal = "craft sacrifice must be the last operation"
 	elseif sacrifice_at and _plan.equip_bought then
 		_plan_refusal = "craft sacrifice destroys the item equip_bought equips"
-	elseif _plan.contracts and not HUB_STOPS[_plan.stop_at] then
+	elseif _plan.contracts and not HUB.STOPS[_plan.stop_at] then
 		_plan_refusal = "contracts needs stop_at=hub or hub_mission"
 	elseif _plan.contract_reroll and not _plan.contracts then
 		_plan_refusal = "contract_reroll needs contracts"
 	-- The mastery view opens from the inventory, which the hub's run reaches.
-	elseif _plan.buy_blessing and not HUB_STOPS[_plan.stop_at] then
+	elseif _plan.buy_blessing and not HUB.STOPS[_plan.stop_at] then
 		_plan_refusal = "buy_blessing needs stop_at=hub or hub_mission"
 	-- The talent builder opens from the inventory, which the hub's run reaches.
-	elseif _plan.talents and not HUB_STOPS[_plan.stop_at] then
+	elseif _plan.talents and not HUB.STOPS[_plan.stop_at] then
 		_plan_refusal = "talents needs stop_at=hub or hub_mission"
+	elseif _plan.buy_cosmetic and not HUB.STOPS[_plan.stop_at] then
+		_plan_refusal = "buy_cosmetic needs stop_at=hub or hub_mission"
 	-- The claims run in the hub's run, after the talents.
-	elseif _plan.claim_penances and not HUB_STOPS[_plan.stop_at] then
+	elseif _plan.claim_penances and not HUB.STOPS[_plan.stop_at] then
 		_plan_refusal = "claim_penances needs stop_at=hub or hub_mission"
+	-- The board starts the mission that stop_at=hub_mission starts from the hub.
+	elseif _plan.board_mission and _plan.stop_at ~= "hub_mission" then
+		_plan_refusal = "board_mission needs stop_at=hub_mission"
+	-- The terminal starts the mission that stop_at=hub_mission starts from the hub, as the board does.
+	elseif _plan.havoc_mission and _plan.stop_at ~= "hub_mission" then
+		_plan_refusal = "havoc_mission needs stop_at=hub_mission"
+	elseif _plan.havoc_mission and _plan.board_mission then
+		_plan_refusal = "havoc_mission and board_mission both start the hub mission; pick one"
 	end
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then
-		mod:hook_require(GAMEPLAY_STATE_RUN_PATH, _hook_gameplay_run)
+		mod:hook_require(MISSION.GAMEPLAY_STATE_RUN_PATH, _hook_gameplay_run)
 		if _plan.mission_end == "run_through" then
-			mod:hook_require(OBJECTIVE_SYSTEM_PATH, _hook_objectives)
+			mod:hook_require(MISSION.OBJECTIVE_SYSTEM_PATH, _hook_objectives)
 		end
 	end
 end
