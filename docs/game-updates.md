@@ -11,7 +11,7 @@ there before anyone pushes to it.
 | --- | --- | --- | --- |
 | [BetterBots](https://github.com/hummat/BetterBots) | `darktide-source.json` | `make check-ci` | `make patch-check`: hook targets, module paths, engine fields |
 | [FullSolo](https://github.com/hummat/FullSolo) | `darktide-source.json` | `make check` | `make engine-check`: hook targets, module paths, the reviewed backend request inventory, the game's backend clients through the router |
-| [Hadron's Blessing](https://github.com/hummat/hadrons-blessing) | `data/ground-truth/source-snapshots/manifest.json` | `make check` | `make source-check`: fails while the pin is older than the source, because all of its data is generated from the pinned revision |
+| [Hadron's Blessing](https://github.com/hummat/hadrons-blessing) | `data/ground-truth/source-snapshots/manifest.json` | `make check` | `make source-check`: regenerates all data from the newest revision and fails when `make check` fails or a tracked file changes; a revision that changes no data passes with the old pin |
 | darktide-devkit | `darktide-source.json` | `make check` | `make engine-check`: module paths and hook targets of the mods |
 
 A pin is a JSON object with `git_revision` (the full commit hash) and `game_version`. Hadron's
