@@ -2087,18 +2087,33 @@ do
 	check(table.concat(scene.board.selected, ",") == "m1" and has_echo("autopilot: board mission started (map=dm_a "
 		.. "category=common challenge=nil resistance=nil circumstance=hunting_grounds_01 side_mission=none credits=nil "
 		.. "xp=nil)")
-		and not has_echo("board_circumstance: no"), "board_circumstance did not take the first marked mission")
+		and not has_echo("board: no"), "board_circumstance did not take the first marked mission")
 	to_board("stop_at=hub_mission\nboard_mission=true\nboard_circumstance=true\ntimeout_s=2000")
 	scene.board._filtered_missions.m4.circumstance = "default"
 	scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
 	run(3)
-	check(table.concat(scene.board.selected, ",") == "m4" and has_echo("autopilot: board_circumstance: no unlocked "
+	check(table.concat(scene.board.selected, ",") == "m4" and has_echo("autopilot: board: no unlocked "
 		.. "common mission with a circumstance on the board page; taking the first common mission"),
 		"board_circumstance did not fall back to the first common mission")
 	load("stop_at=hub_mission\nboard_circumstance=true\ntimeout_s=2000")
 	run(1)
 	check(quits == 1 and has_echo("autopilot: quitting (failed: board_circumstance needs board_mission)"),
 		"board_circumstance accepted without board_mission")
+
+	-- side_pickups prefers the first unlocked common mission with a side mission, with board_circumstance
+	-- one that also has a circumstance.
+	for _, case in ipairs({ { "", "m1" }, { "\nboard_circumstance=true", "m6" } }) do
+		to_board("stop_at=hub_mission\nboard_mission=true\nmission_end=run_through\nside_pickups=true" .. case[1]
+			.. "\ntimeout_s=2000")
+		local board_missions = scene.board._filtered_missions
+		board_missions.m1.sideMission, board_missions.m2.sideMission = "side_mission_grimoire", "side_mission_tome"
+		board_missions.m6 = { id = "m6", category = "common", displayIndex = 4, map = "dm_f", circumstance = "heat_01",
+			sideMission = "side_mission_tome" }
+		scene.board._has_synced_missions_data = true
+		run(2)
+		check(table.concat(scene.board.selected, ",") == case[2] and not has_echo("board: no"),
+			"side_pickups did not prefer a mission with a side mission" .. case[1])
+	end
 
 	-- board_page and board_category: the board turns to the named page as its page indicator does,
 	-- then takes the first unlocked mission of the category there (a locked one and a common one are

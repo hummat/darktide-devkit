@@ -3136,9 +3136,10 @@ end
 -- :1066-1102). The callback closes the view only when the start went through (:1882-1891); once it
 -- closed, the mission is detected and run as with stop_at=mission. A view still open after step_s
 -- fails the run. board_page first turns the board to that page, board_category takes its missions
--- of that category instead of common ones, and board_circumstance takes the first of those whose
+-- of that category instead of common ones. board_circumstance prefers the first of those whose
 -- circumstance the board marks (not "default", mission_board_view_blueprints.lua:1802-1805),
--- falling back to the first one.
+-- side_pickups one with a side mission (the board's test, view_element_mission_board_objectives_info.lua:
+-- 131), each falling back to the first one.
 _board.run = function()
 	local view = _view_active(_board.view) and Managers.ui:view_instance(_board.view)
 	if _board.step == "started" and not view then
@@ -3191,20 +3192,24 @@ _board.run = function()
 		local function before(mission, other)
 			return not other or (mission.displayIndex or math.huge) < (other.displayIndex or math.huge)
 		end
+		local function wanted(mission)
+			return (not _plan.board_circumstance or mission.circumstance ~= nil and mission.circumstance ~= "default")
+				and (not _plan.side_pickups or not not mission.sideMission)
+		end
 		for _, mission in pairs(view._filtered_missions or {}) do
 			if mission.category == category and not logic:is_mission_locked(mission, mission.campaign) then
 				best = before(mission, best) and mission or best
-				if mission.circumstance and mission.circumstance ~= "default" and before(mission, marked) then
-					marked = mission
-				end
+				marked = wanted(mission) and before(mission, marked) and mission or marked
 			end
 		end
-		if best and _plan.board_circumstance then
+		if best and (_plan.board_circumstance or _plan.side_pickups) then
 			if marked then
 				best = marked
 			else
-				_log(string.format("board_circumstance: no unlocked %s mission with a circumstance on the board page; "
-					.. "taking the first %s mission", category, category))
+				local wants = _plan.board_circumstance and _plan.side_pickups and "a circumstance and a side mission"
+					or _plan.board_circumstance and "a circumstance" or "a side mission"
+				_log(string.format("board: no unlocked %s mission with %s on the board page; taking the first %s mission",
+					category, wants, category))
 			end
 		end
 		if best then
