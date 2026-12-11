@@ -3187,7 +3187,9 @@ _board.run = function()
 			end
 		end
 		-- The page's missions by id (mission_board_view.lua:1238,1291-1297); is_mission_locked as the
-		-- view asks it (:1098). A mission without displayIndex comes last.
+		-- view asks it (:1098). A mission without displayIndex comes last. Only a mission with its widget
+		-- shown is taken: the view clears a selection without one (:771-777), and a turned-to page adds its
+		-- widgets only once the old page's have left (:779-818; run 32a pressed Play on a cleared selection).
 		local category, best, marked = _plan.board_category or "common", nil, nil
 		local function before(mission, other)
 			return not other or (mission.displayIndex or math.huge) < (other.displayIndex or math.huge)
@@ -3197,7 +3199,8 @@ _board.run = function()
 				and (not _plan.side_pickups or not not mission.sideMission)
 		end
 		for _, mission in pairs(view._filtered_missions or {}) do
-			if mission.category == category and not logic:is_mission_locked(mission, mission.campaign) then
+			if mission.category == category and not logic:is_mission_locked(mission, mission.campaign)
+				and view._widgets_by_name[mission.id] then
 				best = before(mission, best) and mission or best
 				marked = wanted(mission) and before(mission, marked) and mission or marked
 			end

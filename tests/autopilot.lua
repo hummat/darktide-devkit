@@ -1937,7 +1937,7 @@ check(quits == 1 and has_echo("autopilot: quitting (failed: SoloPlay cannot star
 -- once the view enables it, and the run goes on with the mission once the board closed.
 do
 	local function board()
-		return {
+		local view = {
 			_has_synced_missions_data = false,
 			_page_index = 1,
 			_filtered_missions = {
@@ -1975,10 +1975,11 @@ do
 			pages = {},
 			set_selected_mission = function(self, id) self.selected[#self.selected + 1] = id end,
 			-- The page indicator's request; the view then opens the page with its missions
-			-- (mission_board_view.lua:1104-1126,317-355).
+			-- (mission_board_view.lua:1104-1126,317-355), but adds their widgets only once the old
+			-- page's widgets have left (`turning`, :766-818).
 			_request_page_at = function(self, index)
 				self.requested[#self.requested + 1] = index
-				self._page_index, self._filtered_missions = index, self.pages[index] or {}
+				self._page_index, self._filtered_missions, self.turning = index, self.pages[index] or {}, true
 			end,
 			-- The Play callback reads the toggle (mission_board_view.lua:1869) and closes the board only
 			-- when the start went through (:1882-1891); the close destroys the logic, which writes the
@@ -1992,6 +1993,12 @@ do
 				end
 			end,
 		}
+		-- The view's mission widgets by mission id: one for each mission of the shown page (mission_board_view.lua:
+		-- 810-818), none yet while a turned-to page's widgets wait for the old ones to leave.
+		view._widgets_by_name = setmetatable({}, { __index = function(_, id)
+			return not view.turning and view._filtered_missions[id] and {} or nil
+		end })
+		return view
 	end
 	-- The Havoc terminal: no state until the order fetch resolved; its play view, Play disabled with
 	-- the reason the view shows, closes the terminal on a started mission.
@@ -2116,9 +2123,10 @@ do
 	end
 
 	-- board_page and board_category: the board turns to the named page as its page indicator does,
-	-- then takes the first unlocked mission of the category there (a locked one and a common one are
-	-- passed over); highest is the last unlocked page; a locked page fails at once, a page without
-	-- the category after step_s.
+	-- then, once the page's mission widgets are shown (a selection without one is cleared,
+	-- mission_board_view.lua:771-777; run 32a), takes the first unlocked mission of the category there
+	-- (a locked one and a common one are passed over); highest is the last unlocked page; a locked page
+	-- fails at once, a page without the category after step_s.
 	local function heresy()
 		return { m7 = { id = "m7", category = "maelstrom", displayIndex = 2, map = "dm_g", challenge = 4, resistance = 4,
 			circumstance = "flash_01" }, m8 = { id = "m8", category = "common", displayIndex = 0, map = "dm_h" },
@@ -2129,6 +2137,9 @@ do
 	scene.board.pages[3] = heresy()
 	scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
 	run(4)
+	check(#scene.board.selected == 0, "mission selected on a turned-to page before its widgets were shown")
+	scene.board.turning = false
+	run(2)
 	check(table.concat(scene.board.requested, ",") == "3" and has_echo("autopilot: board: turning to page heresy")
 		and table.concat(scene.board.selected, ",") == "m7" and has_echo("autopilot: board mission started (map=dm_g "
 		.. "category=maelstrom challenge=4 resistance=4 circumstance=flash_01 side_mission=none credits=nil xp=nil)"),
@@ -2137,6 +2148,8 @@ do
 	scene.board.pages[3] = heresy()
 	scene.board._has_synced_missions_data = true
 	run(3)
+	scene.board.turning = false
+	run(1)
 	check(table.concat(scene.board.requested, ",") == "3" and table.concat(scene.board.selected, ",") == "m8",
 		"board_page=highest did not turn to the last unlocked page")
 	to_board("stop_at=hub_mission\nboard_mission=true\nboard_page=damnation\ntimeout_s=2000")
