@@ -382,6 +382,13 @@ if game_running; then
 fi
 
 [[ -f "$LOAD_ORDER_FILE" ]] || { echo "$LOAD_ORDER_FILE not found" >&2; exit 1; }
+# dtkit-patch registers DML's boot bundle patch in the bundle database, which names it in ASCII. A game
+# update replaces the database, and the game then starts without mods at its title screen.
+if ! grep -qF '9ba626afa44a3aa3.patch_999' "$GAME_DIR/bundle/bundle_database.data" 2>/dev/null; then
+	echo "$GAME_DIR/bundle/bundle_database.data does not load mods (a game update replaces it);" \
+		"patch it: '$GAME_DIR/tools/dtkit-patch' --patch '$GAME_DIR/bundle'" >&2
+	exit 1
+fi
 if [[ "$manual" == false ]]; then
 	if [[ -n "$mods" ]]; then
 		[[ ",$mods," == *,autopilot,* ]] || die "--mods must list autopilot"

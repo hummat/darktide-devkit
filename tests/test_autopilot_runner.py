@@ -158,11 +158,15 @@ class LogEndTest(unittest.TestCase):
     the runner's `pkill`; nothing touches a real install.
     """
 
-    def manual_run(self, log_text, game_until_killed=False):
+    def manual_run(self, log_text, game_until_killed=False, patched=True):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             (root / "game" / "mods").mkdir(parents=True)
             (root / "game" / "mods" / "mod_load_order.txt").write_text("dmf\n")
+            # The bundle database as dtkit-patch leaves it names DML's boot bundle patch.
+            (root / "game" / "bundle").mkdir()
+            (root / "game" / "bundle" / "bundle_database.data").write_bytes(
+                b"\x00\x01" + (b"9ba626afa44a3aa3.patch_999" if patched else b"9ba626afa44a3aa3.stream") + b"\x00")
             (root / "logs").mkdir()
             (root / "log.txt").write_bytes(log_text.encode())
             stubs = root / "bin"
@@ -199,6 +203,13 @@ class LogEndTest(unittest.TestCase):
                                  game_until_killed=True)
         self.assertIn("game crashed and still runs at its crash reporter; killed it", result.stdout)
         self.assertEqual(result.returncode, 1, "a crashed session passed: " + result.stdout + result.stderr)
+
+    def test_unpatched_bundle_database_is_refused_before_launch(self):
+        # Run 32a: the 1.14.2 update replaced the database and the game sat at its title screen without mods.
+        result = self.manual_run("[Log end]\n", patched=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("does not load mods (a game update replaces it)", result.stderr)
+        self.assertNotIn("Launching Darktide", result.stdout, "the runner launched the game")
 
 
 if __name__ == "__main__":
