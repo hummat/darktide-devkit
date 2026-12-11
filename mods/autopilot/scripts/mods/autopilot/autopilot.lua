@@ -67,7 +67,7 @@ local PLAN_KEYS = {
 	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_archetype", "buy_offer",
 	"buy_kind", "equip_bought", "craft", "buy_blessing", "talents", "claim_penances", "contracts", "contract_reroll",
 	"create_operative", "missions", "buy_cosmetic", "board_mission", "havoc_mission", "board_circumstance",
-	"soloplay_mode",
+	"soloplay_mode", "board_page", "board_category", "kill_enemies", "side_pickups",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
 -- fetches (contracts.lua:6-9 creates a missing contract) and new operatives; craft, equip_bought,
@@ -101,6 +101,8 @@ local PLAN_DEFAULTS = {
 	havoc_mission = false,
 	board_circumstance = false,
 	soloplay_mode = "normal",
+	kill_enemies = false,
+	side_pickups = false,
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
@@ -115,6 +117,13 @@ local PLAN_CHOICES = {
 	-- The SoloPlay launcher's mode (SoloPlay.lua:343-348); the hub and main menu starts pass it to
 	-- start_game (:422-455), as its view's start buttons do (pages.lua:9-14,95-99).
 	soloplay_mode = { normal = true, expedition = true },
+	-- No default: unset keeps the page the board opens on. The board's pages are the danger levels
+	-- by name (danger_settings.lua:11,28,45,62,79; mission_board_view_logic.lua:726-756); highest
+	-- is the last page the operative's threat level unlocks (get_last_unlocked_page :244-258).
+	board_page = { uprising = true, malice = true, heresy = true, damnation = true, auric = true, highest = true },
+	-- No default: unset takes common missions. Every page lists common, event, maelstrom and story
+	-- missions (mission_board_view_logic.lua:741-746).
+	board_category = { common = true, maelstrom = true },
 }
 -- Wallet currencies in the echo (wallet_settings.lua:5-70; credits and marks in purchase_item).
 local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
@@ -1605,7 +1614,8 @@ local function _log_mission_materials()
 end
 
 -- mission_end=run_through work beside the path: objective interactions, objective zones, material
--- pickups near the player and the run's summary. _run_extras.step() returns true while the player
+-- pickups near the player, with kill_enemies and side_pickups the player's kills and the side
+-- mission's pickups, and the run's summary. _run_extras.step() returns true while the player
 -- is held at an objective, so the path waits. The helpers stay in the block: the main chunk is at
 -- Lua's limit of 200 locals.
 do
@@ -1615,6 +1625,9 @@ do
 	local SCAN_INTERVAL_S = 1 -- between looks for pickups, interactables and zones
 	local INTERACT_DELAY_S = 1 -- the player stands at an interactable this long before using it
 	local ZONE_TELEPORT_S = 5 -- the player is put back into an active capture zone this often
+	local KILL_RADIUS_SQ = 30 * 30 -- kill_enemies: minions this close to the player are killed
+	-- kill_enemies alternates the attack type, so the kills count for melee and ranged tasks alike.
+	local KILL_ATTACK_TYPES = { "melee", "ranged" }
 	-- Interactions that move objectives on (interaction_templates.lua), used while a main objective
 	-- is open. decoding is not used as an interaction: its stop starts the decode minigame that waits
 	-- for the player's input (decoding_interaction.lua:11-31); the autopilot solves the minigame
@@ -1639,17 +1652,20 @@ do
 	local MATERIAL_PICKUPS = { small_metal = "plasteel", large_metal = "plasteel", small_platinum = "diamantine",
 		large_platinum = "diamantine" }
 	local MATERIAL_ORDER = { "plasteel", "diamantine" }
-	local Component, NavQueries, Pickups, MinigameSettings, HackDurations
+	local Component, NavQueries, Pickups, MinigameSettings, HackDurations, Breed
 	-- flow and autopilot: objective names in the order they ended; materials: pickups by
 	-- "<type> <size>"; used: units the autopilot went to, with the interaction type it went for (true
 	-- for a visit); pending: { unit, extension,
 	-- interaction_type, objective, t } the player stands at; zone: the capture zone held in;
 	-- scan_t, zone_t, holding: the last look, the last zone teleport and whether it held the player;
-	-- decode: the minigame being solved, { unit, minigame, minigame_type, objective, done_t }.
+	-- decode: the minigame being solved, { unit, minigame, minigame_type, objective, done_t };
+	-- side: side mission pickups collected by name; kills: kills by attack type, the bosses killed
+	-- and the attacks that left their target alive.
 	local state
 
 	local function reset()
-		state = { flow = {}, autopilot = {}, materials = {}, used = {} }
+		state = { flow = {}, autopilot = {}, materials = {}, used = {}, side = {},
+			kills = { melee = 0, ranged = 0, bosses = {}, missed = 0 } }
 	end
 	reset()
 
@@ -1680,6 +1696,76 @@ do
 			pickup_system:despawn_pickup(unit)
 			state.materials[key] = (state.materials[key] or 0) + 1
 			_log(string.format("collected %s at path %d", key, math.floor(_path_distance)))
+		end
+	end
+
+	-- side_pickups: collects the pickups of the side mission's collect group (grimoire, tome and the
+	-- relic consumable, group side_mission_collect in settings/pickup/pickups/side_mission/) wherever
+	-- they lie, as their pickup interaction does: on_pickup_func, which adds to the side objective's
+	-- progression (grimoire_pickup.lua:15-27; grimoire_carried and scriptures_carried follow it,
+	-- mission_objective_side.lua:43-48, stat_definitions.lua:3545-3606), then despawn_pickup. A
+	-- grimoire or tome does not go into the player's pocketable slot (pocketable_interaction.lua:
+	-- 22-30), so several count at once. A pickup waits until its objective is active
+	-- (is_current_active_objective, mission_objective_system.lua:528-536), since on_pickup_func
+	-- adds nothing before.
+	local function collect_side_pickups(player_unit)
+		local pickup_system = Managers.state.extension:system("pickup_system")
+		local objective_system = Managers.state.extension:system("mission_objective_system")
+		local units = {}
+		for _, unit in ipairs(pickup_system._spawned_pickups) do
+			local pickup_data = Pickups.by_name[Unit.get_data(unit, "pickup_type")]
+			if pickup_data and pickup_data.group == "side_mission_collect" and objective_system:is_current_active_objective(
+				ScriptUnit.extension(unit, "mission_objective_target_system"):objective_name()) then
+				units[#units + 1] = unit
+			end
+		end
+
+		local t = Managers.time:time("gameplay")
+		for _, unit in ipairs(units) do
+			local pickup_name = Unit.get_data(unit, "pickup_type")
+			local pickup_data = Pickups.by_name[pickup_name]
+			pickup_data.on_pickup_func(unit, player_unit, pickup_data, t)
+			pickup_system:despawn_pickup(unit)
+			state.side[pickup_name] = (state.side[pickup_name] or 0) + 1
+			_log(string.format("collected side mission %s at path %d", pickup_name, math.floor(_path_distance)))
+		end
+	end
+
+	-- kill_enemies: kills the live minions of the player's enemy sides within KILL_RADIUS_SQ as the
+	-- player's own hit would: Attack.execute with the player's unit as attacking_unit and an
+	-- attack_type (attack.lua:45-84,92-187). Its _record_stats records hook_kill for the player who
+	-- owns that unit, which the team_<faction>_killed_with_<attack type> stats count (attack.lua:
+	-- 808-887, stat_definitions.lua:523-535,624-678), and hook_boss_died for a boss
+	-- (session_boss_kills :1052-1060). The enemies are the relation units of the player's side
+	-- (side.lua:184-199,281-283; side_by_unit side_system.lua:228-246), copied first: a death takes
+	-- the unit off that list.
+	local function kill_enemies(player_unit, position)
+		local side = Managers.state.extension:system("side_system").side_by_unit[player_unit]
+		local targets = {}
+		for _, unit in ipairs(side and side:relation_units("enemy") or {}) do
+			local unit_data_extension = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "unit_data_system")
+			local breed = unit_data_extension and unit_data_extension:breed()
+			if Breed.is_minion(breed) and Vector3.distance_squared(Unit.world_position(unit, 1), position) <= KILL_RADIUS_SQ then
+				targets[#targets + 1] = { unit = unit, breed = breed }
+			end
+		end
+
+		local kills = state.kills
+		for _, target in ipairs(targets) do
+			local attack_type = KILL_ATTACK_TYPES[(kills.melee + kills.ranged) % 2 + 1]
+			-- The attack result (attack.lua:446): attack_results.died for a kill (attack_settings.lua:5).
+			local _, result = Attack.execute(target.unit, DamageProfileTemplates.default, "instakill", true,
+				"hit_world_position", Unit.world_position(target.unit, 1), "attacking_unit", player_unit,
+				"attack_type", attack_type)
+			if result == "died" then
+				kills[attack_type] = kills[attack_type] + 1
+				if target.breed.is_boss then
+					kills.bosses[#kills.bosses + 1] = target.breed.name
+					_log(string.format("killed boss %s (%s)", target.breed.name, attack_type))
+				end
+			else
+				kills.missed = kills.missed + 1
+			end
 		end
 	end
 
@@ -1869,6 +1955,7 @@ do
 		Component = Component or require("scripts/utilities/component")
 		NavQueries = NavQueries or require("scripts/utilities/nav_queries")
 		Pickups = Pickups or require("scripts/settings/pickup/pickups")
+		Breed = Breed or require("scripts/utilities/breed")
 		local records = {}
 		for _, record in ipairs(_objectives) do
 			local objective = record.objective
@@ -1913,6 +2000,12 @@ do
 		state.scan_t, state.holding = _clock, false
 		local position = Unit.world_position(player_unit, 1)
 		collect_materials(player_unit, position)
+		if _plan.side_pickups then
+			collect_side_pickups(player_unit)
+		end
+		if _plan.kill_enemies then
+			kill_enemies(player_unit, position)
+		end
 		if #records == 0 then
 			return false
 		end
@@ -1964,7 +2057,8 @@ do
 	end
 
 	-- The run's summary once the mission ended: the objectives the level flow and the autopilot
-	-- ended, and the materials the autopilot collected by type and size.
+	-- ended, the materials the autopilot collected by type and size, and with kill_enemies and
+	-- side_pickups the player's kills and the side mission pickups.
 	local function summary()
 		_log("objectives ended by the level flow: " .. (#state.flow > 0 and table.concat(state.flow, ", ") or "none"))
 		_log("objectives ended by the autopilot: "
@@ -1975,6 +2069,19 @@ do
 			parts[#parts + 1] = string.format("%s=%d (small=%d large=%d)", material, small + large, small, large)
 		end
 		_log("materials collected " .. table.concat(parts, " "))
+		if _plan.kill_enemies then
+			local kills = state.kills
+			_log(string.format("enemies killed by the player melee=%d ranged=%d bosses=%s; attacks without a kill=%d",
+				kills.melee, kills.ranged, #kills.bosses > 0 and table.concat(kills.bosses, ",") or "none", kills.missed))
+		end
+		if _plan.side_pickups then
+			local side = {}
+			for name, n in pairs(state.side) do
+				side[#side + 1] = name .. "=" .. n
+			end
+			table.sort(side)
+			_log("side mission pickups collected " .. (#side > 0 and table.concat(side, " ") or "none"))
+		end
 	end
 
 	_run_extras = { step = step, objective_ended = objective_ended, summary = summary, reset = reset }
@@ -3028,8 +3135,10 @@ end
 -- (mission_board_view.lua:1862-1892) once the view enables Play (_refresh_issue :863-889, issues
 -- :1066-1102). The callback closes the view only when the start went through (:1882-1891); once it
 -- closed, the mission is detected and run as with stop_at=mission. A view still open after step_s
--- fails the run. board_circumstance takes the first of those whose circumstance the board marks
--- (not "default", mission_board_view_blueprints.lua:1802-1805) and falls back to the first one.
+-- fails the run. board_page first turns the board to that page, board_category takes its missions
+-- of that category instead of common ones, and board_circumstance takes the first of those whose
+-- circumstance the board marks (not "default", mission_board_view_blueprints.lua:1802-1805),
+-- falling back to the first one.
 _board.run = function()
 	local view = _view_active(_board.view) and Managers.ui:view_instance(_board.view)
 	if _board.step == "started" and not view then
@@ -3037,7 +3146,7 @@ _board.run = function()
 		return
 	elseif _clock - _board.t >= _board.step_s then
 		local what = _board.step == "open" and "the board showed no missions"
-			or _board.step == "pick" and "no unlocked common mission on the board page"
+			or _board.step == "pick" and "no unlocked " .. (_plan.board_category or "common") .. " mission on the board page"
 			or _board.step == "started" and "the board stayed open after Play"
 			or "Play stayed disabled (" .. tostring(view and view._current_issue_key) .. ")"
 		if view then
@@ -3050,18 +3159,40 @@ _board.run = function()
 	elseif _board.step == "open" then
 		-- Set once the board fetch resolved (mission_board_view.lua:1232-1239).
 		if view._has_synced_missions_data then
-			_board.step, _board.t = "pick", _clock
+			_board.step, _board.t, _board.page_requested = "pick", _clock, nil
 		end
 		return
 	elseif _board.step == "pick" then
+		local logic, page = view._mission_board_logic, _plan.board_page
+		if page then
+			local pages = logic:get_page_settings()
+			local index = page == "highest" and logic:get_last_unlocked_page() or nil
+			for i, setting in ipairs(pages) do
+				index = setting.name == page and i or index
+			end
+			if view._page_index ~= index then
+				-- Requested as the page indicator does (on_indicator_pressed mission_board_view_settings.lua:
+				-- 424, _request_page_at mission_board_view.lua:238-240). The logic turns only to an
+				-- unlocked page (mission_board_view_logic.lua:147-158,187-198); the view then opens it
+				-- with that page's missions (mission_board_view.lua:1104-1126,317-355).
+				if not (index and logic:page_is_unlocked(index)) then
+					_quit("failed: board_mission: board page " .. page .. " is locked for the operative")
+				elseif not _board.page_requested then
+					_board.page_requested = true
+					_log("board: turning to page " .. pages[index].name)
+					view:_request_page_at(index)
+				end
+				return
+			end
+		end
 		-- The page's missions by id (mission_board_view.lua:1238,1291-1297); is_mission_locked as the
 		-- view asks it (:1098). A mission without displayIndex comes last.
-		local logic, best, marked = view._mission_board_logic, nil, nil
+		local category, best, marked = _plan.board_category or "common", nil, nil
 		local function before(mission, other)
 			return not other or (mission.displayIndex or math.huge) < (other.displayIndex or math.huge)
 		end
 		for _, mission in pairs(view._filtered_missions or {}) do
-			if mission.category == "common" and not logic:is_mission_locked(mission, mission.campaign) then
+			if mission.category == category and not logic:is_mission_locked(mission, mission.campaign) then
 				best = before(mission, best) and mission or best
 				if mission.circumstance and mission.circumstance ~= "default" and before(mission, marked) then
 					marked = mission
@@ -3072,8 +3203,8 @@ _board.run = function()
 			if marked then
 				best = marked
 			else
-				_log("board_circumstance: no unlocked common mission with a circumstance on the board page; "
-					.. "taking the first common mission")
+				_log(string.format("board_circumstance: no unlocked %s mission with a circumstance on the board page; "
+					.. "taking the first %s mission", category, category))
 			end
 		end
 		if best then
@@ -3095,9 +3226,10 @@ _board.run = function()
 	end
 
 	local mission = _board.mission
-	_log(string.format("board mission started (map=%s challenge=%s resistance=%s circumstance=%s side_mission=%s"
-		.. " credits=%s xp=%s)", mission.map, tostring(mission.challenge), tostring(mission.resistance),
-		tostring(mission.circumstance), tostring(mission.sideMission or "none"), tostring(mission.credits), tostring(mission.xp)))
+	_log(string.format("board mission started (map=%s category=%s challenge=%s resistance=%s circumstance=%s"
+		.. " side_mission=%s credits=%s xp=%s)", mission.map, mission.category, tostring(mission.challenge),
+		tostring(mission.resistance), tostring(mission.circumstance), tostring(mission.sideMission or "none"),
+		tostring(mission.credits), tostring(mission.xp)))
 	_board.step, _board.t, _board.mission = "started", _clock, nil
 	local logic = view._mission_board_logic
 	view:_callback_start_selected_mission()
@@ -3557,6 +3689,15 @@ if _plan then
 		_plan_refusal = "havoc_mission and board_mission both start the hub mission; pick one"
 	elseif _plan.board_circumstance and not _plan.board_mission then
 		_plan_refusal = "board_circumstance needs board_mission"
+	elseif _plan.board_page and not _plan.board_mission then
+		_plan_refusal = "board_page needs board_mission"
+	elseif _plan.board_category and not _plan.board_mission then
+		_plan_refusal = "board_category needs board_mission"
+	-- The kills and side pickups run beside the run-through's path.
+	elseif _plan.kill_enemies and _plan.mission_end ~= "run_through" then
+		_plan_refusal = "kill_enemies needs mission_end=run_through"
+	elseif _plan.side_pickups and _plan.mission_end ~= "run_through" then
+		_plan_refusal = "side_pickups needs mission_end=run_through"
 	-- SoloPlay's launcher starts the expedition, at the main menu or from the hub.
 	elseif _plan.soloplay_mode == "expedition" and (_plan.board_mission or _plan.havoc_mission) then
 		_plan_refusal = "soloplay_mode=expedition starts through SoloPlay; not with board_mission or havoc_mission"

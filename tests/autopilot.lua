@@ -148,7 +148,8 @@ end
 local scene
 resets[#resets + 1] = function()
 	scene = { interactees = {}, zone = nil, used = {}, popups = {}, offers = { character = {}, weapon = {} }, owned = {},
-		restrictions = {}, applied = {}, back = 0, heights = {}, path_z = 0, solo_modes = {} }
+		restrictions = {}, applied = {}, back = 0, heights = {}, path_z = 0, solo_modes = {}, enemies = {}, tough = {},
+		side_picked = {} }
 	local function open_tab(store)
 		return function()
 			views.cosmetics_vendor_view = true
@@ -398,6 +399,7 @@ local function new_objective_system()
 	end
 	function system:end_mission_objective(name) self.active[name] = nil end
 	function system:active_objective(name) return self.active[name] end
+	function system:is_current_active_objective(name) return self.active[name] ~= nil end
 	return system
 end
 
@@ -462,7 +464,7 @@ end
 ScriptUnit = {
 	has_extension = function(unit, system)
 		if system == "unit_data_system" then
-			return { breed = function() return {} end }
+			return { breed = function() return unit.breed or {} end }
 		elseif system == "companion_spawner_system" then
 			return unit.companion_spawner -- the test's spawner on the unit, or none
 		elseif system == "interactee_system" or system == "mission_objective_zone_scannable_system" then
@@ -480,6 +482,9 @@ ScriptUnit = {
 	end,
 	extension = function(unit, system)
 		if system == "interactor_system" then return interactor end
+		if system == "mission_objective_target_system" then
+			return { objective_name = function() return unit.objective end }
+		end
 		return {
 			read_component = function(_, name)
 				if name == "character_state" then return { state_name = char_states[unit] or "walking" } end
@@ -525,8 +530,26 @@ end
 package.preload["scripts/utilities/component"] = function()
 	return { event = function(_, event) scene.used[#scene.used + 1] = event end }
 end
+-- Attack.execute takes its arguments as name/value pairs (attack.lua:45-84) and answers the damage
+-- and the attack result (:446), "died" for a kill; the death manager then removes the minion's
+-- health extension, and its HEALTH_ALIVE entry, before the next second (minion_death_manager.lua:
+-- 203-243, health_system.lua:53-58). A unit in scene.tough survives.
 package.preload["scripts/utilities/attack/attack"] = function()
-	return { execute = function(unit, profile, kind) kills[#kills + 1] = { unit = unit, profile = profile, kind = kind } end }
+	return { execute = function(unit, profile, ...)
+		local args = {}
+		for i = 1, select("#", ...), 2 do
+			local name, value = select(i, ...)
+			args[name] = value
+		end
+		kills[#kills + 1] = { unit = unit, profile = profile, kind = (...), args = args }
+		if scene.tough[unit] then return 0, "damaged" end
+		HEALTH_ALIVE[unit] = nil
+		return 1, "died"
+	end }
+end
+-- Breed.is_minion breed.lua:46-48.
+package.preload["scripts/utilities/breed"] = function()
+	return { is_minion = function(breed) return breed and breed.breed_type == "minion" end }
 end
 -- PlayerUnitStatus disabled and assist-only states (player_unit_status.lua:9-39).
 package.preload["scripts/utilities/attack/player_unit_status"] = function()
@@ -554,6 +577,12 @@ package.preload["scripts/settings/pickup/pickups"] = function()
 			local sizes = pickup_system.collected[material_type] or {}
 			pickup_system.collected[material_type] = sizes
 			sizes[size] = (sizes[size] or 0) + 1
+		end }
+	end
+	-- Side mission pickups add to their objective's progression (grimoire_pickup.lua:15-27).
+	for _, name in ipairs({ "grimoire", "tome" }) do
+		by_name[name] = { group = "side_mission_collect", on_pickup_func = function(unit, interactor_unit)
+			scene.side_picked[#scene.side_picked + 1] = { name = name, unit = unit, by = interactor_unit }
 		end }
 	end
 	return { by_name = by_name }
@@ -832,6 +861,13 @@ Managers = {
 			return { unit_to_extension_map = function() return scene.interactees end }
 		elseif name == "mission_objective_zone_system" then
 			return { current_active_zone = function() return scene.zone end }
+		elseif name == "mission_objective_system" then
+			return objective_system
+		elseif name == "side_system" then
+			-- SideSystem.side_by_unit and Side.relation_units (side_system.lua:228-246, side.lua:281-283):
+			-- the player's side has scene.enemies as its enemy units.
+			local side = { relation_units = function(_, relation) return relation == "enemy" and scene.enemies or {} end }
+			return { side_by_unit = { [player_unit] = side } }
 		end
 		return name == "pickup_system" and pickup_system or nil
 	end }, nav_mesh = { nav_world = function() return "nav_world" end } },
@@ -1080,7 +1116,7 @@ check(has_echo("autopilot: invalid stop_at 'nowhere', using mission"), "invalid 
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=mission, duration_s=600, "
 	.. "mission_end=complete, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"),
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"),
 	"plan loaded line wrong")
 check(mod.is_active() and mod.plan_value("scenarios") == "a,b", "unknown key not preserved")
 check(mod.plan_value("timeout_s") == "abc" and mod.mission_elapsed_s() == nil, "raw value or elapsed wrong")
@@ -1088,14 +1124,14 @@ load("stop_at=hub\nmission_end=run_through\n")
 check(has_echo("autopilot: plan loaded (timeout_s=1200, stop_at=hub, duration_s=600, "
 	.. "mission_end=run_through, after_end=quit, invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"),
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"),
 	"hub or run_through not parsed")
 load("mission_end=run\n")
 check(has_echo("autopilot: invalid mission_end 'run', using quit"), "invalid mission_end not reported")
 load("select_archetype=veteran:2\n")
 check(has_echo("invulnerable=false, select_archetype=veteran:2, equip_bought=false, buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"),
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"),
 	"select_archetype not parsed")
 for _, value in ipairs({ "veteran:0", "veteran:", "space_marine", "2" }) do
 	load("select_archetype=" .. value .. "\n")
@@ -1105,7 +1141,7 @@ end
 load("create_operative=ogryn\n")
 check(has_echo("invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, create_operative=ogryn, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"),
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"),
 	"create_operative not parsed")
 load("missions=0\n")
 check(has_echo("autopilot: invalid missions '0', using 1"), "invalid missions not reported")
@@ -1540,6 +1576,82 @@ check(has_echo("autopilot: mission materials plasteel=1 diamantine=1")
 	and has_echo("autopilot: materials collected plasteel=1 (small=1 large=0) diamantine=1 (small=0 large=1)"),
 	"materials not reported by type and size")
 
+-- kill_enemies: each second of the run-through the player kills the live minions of its enemy side
+-- within 30 as its own hit (attacking_unit is the player's unit), alternating melee and ranged; a
+-- boss is named, a far minion waits until the player comes near, props and dead units are left
+-- alone, a minion that survives counts as an attack without a kill, and the end reports the kills.
+load("duration_s=30\nmission_end=run_through\nkill_enemies=true\ntimeout_s=2000")
+do
+	local cultist = { x = 10, breed = { breed_type = "minion", name = "cultist_melee" } }
+	local renegade = { x = 25, breed = { breed_type = "minion", name = "renegade_rifleman" } }
+	local beast = { x = 20, breed = { breed_type = "minion", name = "chaos_beast_of_nurgle", is_boss = true } }
+	local far = { x = 80, breed = { breed_type = "minion", name = "cultist_assault" } }
+	local barrel = { x = 5, breed = { breed_type = "prop", name = "barrel" } }
+	local corpse = { x = 5, breed = { breed_type = "minion", name = "cultist_melee" } }
+	local captain = { x = 15, breed = { breed_type = "minion", name = "renegade_captain", is_boss = true } }
+	scene.enemies, scene.tough[captain] = { cultist, renegade, beast, far, barrel, corpse, captain }, true
+	for _, unit in ipairs({ cultist, renegade, beast, far, barrel, captain }) do
+		HEALTH_ALIVE[unit] = true
+	end
+	views.main_menu_view = true
+	run(6)
+	views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", { x = 0, y = 0, z = 0 }
+	run(50)
+	check(#kills == 0, "enemies killed before the run-through")
+	run(1)
+	local function hit(i, unit, attack_type)
+		local args = kills[i] and kills[i].args or {}
+		return kills[i] and kills[i].unit == unit and args.attacking_unit == player_unit and args.attack_type == attack_type
+			and args.instakill == true
+	end
+	check(#kills == 4 and hit(1, cultist, "melee") and hit(2, renegade, "ranged") and hit(3, beast, "melee")
+		and hit(4, captain, "ranged"), "near minions not killed as the player's alternating melee and ranged hits")
+	check(has_echo("autopilot: killed boss chaos_beast_of_nurgle (melee)") and not has_echo("killed boss renegade_captain"),
+		"boss kill not named, or a surviving boss named")
+	run(23)
+	check(HEALTH_ALIVE[far] and kills[#kills].unit == captain, "minion beyond 30 of the player killed")
+	run(2)
+	check(not HEALTH_ALIVE[far] and HEALTH_ALIVE[barrel], "minion not killed once the player came near, or a prop killed")
+	local missed = 0
+	for _, attack in ipairs(kills) do
+		missed = missed + (attack.unit == captain and 1 or 0)
+		check(attack.unit ~= barrel and attack.unit ~= corpse, "prop or dead unit attacked")
+	end
+	end_conditions = true
+	run(1)
+	check(has_echo("autopilot: enemies killed by the player melee=2 ranged=2 bosses=chaos_beast_of_nurgle; attacks without "
+		.. "a kill=" .. missed), "kills not reported")
+end
+
+-- side_pickups: once the side objective is active the run-through collects its grimoires for the
+-- player wherever they lie; a tome whose objective is not active and other pickups stay, and the end
+-- reports the pickups by name.
+load("duration_s=30\nmission_end=run_through\nside_pickups=true\ntimeout_s=2000")
+do
+	pickup_system = new_pickup_system({ "grimoire", "small_clip", "grimoire", "tome" })
+	local spawned = pickup_system._spawned_pickups
+	local grimoire_a, clip, grimoire_b, tome = spawned[1], spawned[2], spawned[3], spawned[4]
+	grimoire_a.x, grimoire_a.objective = 500, "side_mission_grimoire"
+	grimoire_b.x, grimoire_b.objective = 900, "side_mission_grimoire"
+	clip.x, tome.objective = 1, "side_mission_tome"
+	objective_system.definitions = { side_mission_grimoire = { side = true } }
+	views.main_menu_view = true
+	run(6)
+	views.main_menu_view, game_mode_name, player_unit = false, "coop_complete_objective", { x = 0, y = 0, z = 0 }
+	run(52)
+	check(#scene.side_picked == 0 and #picked_by == 0, "side pickup collected before its objective was active")
+	objective_system:start_mission_objective("side_mission_grimoire")
+	run(1)
+	check(#scene.side_picked == 2 and scene.side_picked[1].unit == grimoire_a and scene.side_picked[2].unit == grimoire_b
+		and scene.side_picked[1].by == player_unit and scene.side_picked[2].by == player_unit
+		and has_echo("autopilot: collected side mission grimoire at path"), "grimoires not collected for the player")
+	check(#pickup_system._spawned_pickups == 2 and pickup_system._spawned_pickups[1] == clip
+		and pickup_system._spawned_pickups[2] == tome and #picked_by == 0, "wrong pickups collected or despawned")
+	end_conditions = true
+	run(1)
+	check(has_echo("autopilot: side mission pickups collected grimoire=2"), "side pickups not reported")
+end
+
 -- stop_at=hub: the main menu continues like its Play button (the game then finds the session
 -- itself); in the hub the run waits for the journey data,
 -- reports the facilities, buys, opens the credits vendor for HUB_VIEW_SHOWN_S, then every other
@@ -1827,6 +1939,7 @@ do
 	local function board()
 		return {
 			_has_synced_missions_data = false,
+			_page_index = 1,
 			_filtered_missions = {
 				m1 = { id = "m1", category = "common", displayIndex = 3, map = "dm_a" },
 				m2 = { id = "m2", category = "common", displayIndex = 1, map = "dm_b", locked = true },
@@ -1836,20 +1949,37 @@ do
 				m5 = { id = "m5", category = "common", map = "dm_e" },
 			},
 			-- The private-game toggle as the logic loads it from the operative's save
-			-- (mission_board_view_logic.lua:58-61,543-548).
+			-- (mission_board_view_logic.lua:58-61,543-548). The pages: uprising to heresy unlocked
+			-- (mission_board_view_logic.lua:726-756).
 			_mission_board_logic = {
 				is_mission_locked = function(_, mission) return mission.locked == true end,
 				_is_private = false,
 				_save_data = { private_match = false },
 				is_private_match = function(self) return self._is_private end,
 				set_private_matchmaking = function(self, value) self._is_private = value end,
+				_page_settings = { { name = "uprising", is_unlocked = true }, { name = "malice", is_unlocked = true },
+					{ name = "heresy", is_unlocked = true }, { name = "damnation" }, { name = "auric" } },
+				get_page_settings = function(self) return self._page_settings end,
+				page_is_unlocked = function(self, index)
+					return self._page_settings[index] ~= nil and self._page_settings[index].is_unlocked == true
+				end,
+				get_last_unlocked_page = function() return 3 end,
 			},
 			_party_manager = { num_other_members = function() return 0 end },
 			_current_issue_key = "loc_mission_board_view_issue_unknown",
 			can_start_mission = false,
 			selected = {},
 			starts = 0,
+			-- Pages turned to, and each page's missions (the first page's are _filtered_missions).
+			requested = {},
+			pages = {},
 			set_selected_mission = function(self, id) self.selected[#self.selected + 1] = id end,
+			-- The page indicator's request; the view then opens the page with its missions
+			-- (mission_board_view.lua:1104-1126,317-355).
+			_request_page_at = function(self, index)
+				self.requested[#self.requested + 1] = index
+				self._page_index, self._filtered_missions = index, self.pages[index] or {}
+			end,
 			-- The Play callback reads the toggle (mission_board_view.lua:1869) and closes the board only
 			-- when the start went through (:1882-1891); the close destroys the logic, which writes the
 			-- toggle into the save (mission_board_view_logic.lua:97-106).
@@ -1908,8 +2038,8 @@ do
 	check(board_view.starts == 0, "Play pressed while the board kept it disabled")
 	board_view.can_start_mission, board_view.closes = true, true
 	run(1)
-	check(board_view.starts == 1 and has_echo("autopilot: board mission started (map=dm_d challenge=3 resistance=2 "
-		.. "circumstance=nil side_mission=none credits=500 xp=900)"), "board mission not started")
+	check(board_view.starts == 1 and has_echo("autopilot: board mission started (map=dm_d category=common challenge=3 "
+		.. "resistance=2 circumstance=nil side_mission=none credits=500 xp=900)"), "board mission not started")
 	mod.on_game_state_changed("exit", "GameplayStateRun")
 	mod.on_game_state_changed("enter", "StateLoading")
 	game_mode_name, player_unit = "coop_complete_objective", {}
@@ -1955,7 +2085,8 @@ do
 	scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
 	run(3)
 	check(table.concat(scene.board.selected, ",") == "m1" and has_echo("autopilot: board mission started (map=dm_a "
-		.. "challenge=nil resistance=nil circumstance=hunting_grounds_01 side_mission=none credits=nil xp=nil)")
+		.. "category=common challenge=nil resistance=nil circumstance=hunting_grounds_01 side_mission=none credits=nil "
+		.. "xp=nil)")
 		and not has_echo("board_circumstance: no"), "board_circumstance did not take the first marked mission")
 	to_board("stop_at=hub_mission\nboard_mission=true\nboard_circumstance=true\ntimeout_s=2000")
 	scene.board._filtered_missions.m4.circumstance = "default"
@@ -1968,6 +2099,48 @@ do
 	run(1)
 	check(quits == 1 and has_echo("autopilot: quitting (failed: board_circumstance needs board_mission)"),
 		"board_circumstance accepted without board_mission")
+
+	-- board_page and board_category: the board turns to the named page as its page indicator does,
+	-- then takes the first unlocked mission of the category there (a locked one and a common one are
+	-- passed over); highest is the last unlocked page; a locked page fails at once, a page without
+	-- the category after step_s.
+	local function heresy()
+		return { m7 = { id = "m7", category = "maelstrom", displayIndex = 2, map = "dm_g", challenge = 4, resistance = 4,
+			circumstance = "flash_01" }, m8 = { id = "m8", category = "common", displayIndex = 0, map = "dm_h" },
+			m9 = { id = "m9", category = "maelstrom", displayIndex = 1, map = "dm_i", locked = true } }
+	end
+	to_board("stop_at=hub_mission\nboard_mission=true\nboard_page=heresy\nboard_category=maelstrom\nduration_s=30"
+		.. "\nmission_end=complete\ntimeout_s=2000")
+	scene.board.pages[3] = heresy()
+	scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
+	run(4)
+	check(table.concat(scene.board.requested, ",") == "3" and has_echo("autopilot: board: turning to page heresy")
+		and table.concat(scene.board.selected, ",") == "m7" and has_echo("autopilot: board mission started (map=dm_g "
+		.. "category=maelstrom challenge=4 resistance=4 circumstance=flash_01 side_mission=none credits=nil xp=nil)"),
+		"board_page and board_category did not start the page's Maelstrom mission")
+	to_board("stop_at=hub_mission\nboard_mission=true\nboard_page=highest\ntimeout_s=2000")
+	scene.board.pages[3] = heresy()
+	scene.board._has_synced_missions_data = true
+	run(3)
+	check(table.concat(scene.board.requested, ",") == "3" and table.concat(scene.board.selected, ",") == "m8",
+		"board_page=highest did not turn to the last unlocked page")
+	to_board("stop_at=hub_mission\nboard_mission=true\nboard_page=damnation\ntimeout_s=2000")
+	scene.board._has_synced_missions_data = true
+	run(2)
+	check(quits == 1 and #scene.board.requested == 0 and #scene.board.selected == 0
+		and has_echo("autopilot: quitting (failed: board_mission: board page damnation is locked for the operative)"),
+		"locked board page not a failure")
+	to_board("stop_at=hub_mission\nboard_mission=true\nboard_category=maelstrom\ntimeout_s=2000")
+	scene.board._has_synced_missions_data = true
+	run(40)
+	check(quits == 1 and #scene.board.selected == 0 and has_echo("autopilot: quitting (failed: board_mission: no unlocked "
+		.. "maelstrom mission on the board page after 30 s)"), "missing Maelstrom mission not a failure")
+	for plan, refusal in pairs({ ["stop_at=hub_mission\nboard_page=heresy"] = "board_page needs board_mission",
+		["stop_at=mission\nmission_end=complete\nkill_enemies=true"] = "kill_enemies needs mission_end=run_through" }) do
+		load(plan .. "\ntimeout_s=2000")
+		run(1)
+		check(quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")"), "not refused: " .. refusal)
+	end
 
 	-- The operative's saved private-game toggle is on and he is alone: the board would refuse Play
 	-- (private_error), so the start runs with it off and the save keeps it on afterwards.
@@ -2186,7 +2359,7 @@ check(has_echo("autopilot: wallet unavailable (503)") and has_echo("autopilot: q
 load("stop_at=main_menu\nbuy_offer=credits\ntimeout_s=1000")
 check(has_echo("invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"),
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"),
 	"buy_offer not parsed")
 offers = { credits_offer("completed", 10), credits_offer("active", 5000), credits_offer("active", 300),
 	credits_offer("active", 200) }
@@ -2282,7 +2455,7 @@ check(solo_play_starts == 1, "SoloPlay not started after the purchase")
 load("stop_at=main_menu\nbuy_offer=armoury\ntimeout_s=1000")
 check(has_echo("invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"),
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"),
 	"buy_offer=armoury not parsed")
 armoury_offers = { armoury_offer("active", 100, "w1"), armoury_offer("active", 5000, "w4"),
 	armoury_offer("active", 200, "w3"), armoury_offer("active", 10, "unknown"), armoury_offer("active", 10, "w20"),
@@ -2307,7 +2480,7 @@ check(#purchases == 0 and has_echo(
 load("equip_bought=true\ntimeout_s=1000")
 check(has_echo("invulnerable=false, equip_bought=true, buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"), "equip_bought not parsed")
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"), "equip_bought not parsed")
 views.main_menu_view = true
 run(1)
 check(quits == 1 and has_echo("autopilot: quitting (failed: equip_bought needs buy_offer)") and #equipping.calls == 0
@@ -2419,7 +2592,7 @@ load("stop_at=hub\nbuy_offer=credits\ncraft=upgrade_rarity,add_expertise,replace
 check(has_echo("buy_offer=credits, equip_bought=true, craft=upgrade_rarity,add_expertise,replace_perk,replace_blessing, "
 	.. "buy_blessing=false, talents=false, "
 	.. "claim_penances=false, contracts=false, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"), "craft not parsed")
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"), "craft not parsed")
 forge.inventory = { ["gear-1"] = crafted(1, 300, 10, perk_a, bless_a), ["gear-2"] = { name = "other" } }
 forge.results = { crafted(2, 320, 20, perk_a, bless_a), crafted(2, 330, 30, perk_a, bless_a),
 	crafted(2, 335, 30, perk_b, bless_a), crafted(2, 335, 30, perk_b, bless_z) }
@@ -2645,7 +2818,7 @@ end
 run_contracts("contract_reroll=2\n")
 run_hub_visit()
 check(has_echo("contracts=true, contract_reroll=2, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-	.. "board_circumstance=false, soloplay_mode=normal)"), "contracts not parsed")
+	.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"), "contracts not parsed")
 check(opened[1] and opened[1].name == "contracts_background_view" and opened[1].context.hub_interaction
 	and melk.pressed == 1 and #opened == 3 and opened[2].name == "credits_vendor_background_view"
 	and closed[1] == "contracts_background_view", "contracts facility not visited once before the other views")

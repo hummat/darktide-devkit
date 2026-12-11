@@ -119,6 +119,21 @@ class RunnerOptionTest(unittest.TestCase):
         stderr = self.refused("--stop-at", "hub_mission", "--board-circumstance")
         self.assertIn("--board-circumstance needs --board-mission", stderr)
 
+    def test_board_page_and_category(self):
+        for args, message in (
+            (("--board-page", "heresy"), "--board-page needs --board-mission"),
+            (("--board-mission", "--board-page", "tier5"), "--board-page takes uprising"),
+            (("--board-category", "maelstrom"), "--board-category needs --board-mission"),
+            (("--board-mission", "--board-category", "event"), "--board-category takes common or maelstrom"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(message, self.refused("--stop-at", "hub_mission", *args))
+
+    def test_run_through_extras_without_run_through(self):
+        for flag in ("--kill-enemies", "--side-pickups"):
+            with self.subTest(flag=flag):
+                self.assertIn(flag + " needs --mission-end run_through", self.refused("--mission-end", "complete", flag))
+
     def test_unknown_soloplay_mode(self):
         self.assertIn("--soloplay-mode takes normal or expedition", self.refused("--soloplay-mode", "mortis"))
 

@@ -82,6 +82,11 @@ Usage: tools/autopilot.sh [options]
                          which hosts the board's missions locally (online the board matchmakes)
   --board-circumstance   with --board-mission, prefer the first unlocked common mission with a
                          circumstance; without one on the page, log it and take the first mission
+  --board-page PAGE      with --board-mission, turn the board to PAGE before the pick, as its page
+                         indicator does: uprising, malice, heresy, damnation, auric, or highest (the
+                         last page the operative's threat level unlocks); a locked page fails the run
+  --board-category C     with --board-mission, take missions of category C instead of common ones:
+                         common or maelstrom
   --havoc-mission        start each hub mission from the Havoc terminal instead of SoloPlay's menu:
                          open the terminal and press its Play once the view enables it. Needs
                          --stop-at hub_mission, an operative at level 30 and FullSoloOffline (online
@@ -90,6 +95,11 @@ Usage: tools/autopilot.sh [options]
                          SoloPlay's own expedition settings. expedition needs --stop-at mission or
                          hub_mission and --mission-end quit or complete; not with --board-mission or
                          --havoc-mission
+  --kill-enemies         with --mission-end run_through, the player kills every enemy minion within 30
+                         units each second as its own hit, alternating melee and ranged, so the kills
+                         count in its stats (and contract tasks)
+  --side-pickups         with --mission-end run_through, collect the side mission's grimoires, tomes or
+                         relics wherever they lie, once the side objective is active
   --set KEY=VALUE        extra plan key for other mods (repeatable; read with plan_value)
   --mods a,b,c           user mods in mods/mod_load_order.txt for this run; the file is restored after
                          (default: the installed order)
@@ -144,6 +154,10 @@ board_mission=false
 havoc_mission=false
 board_circumstance=false
 soloplay_mode=normal
+board_page=""
+board_category=""
+kill_enemies=false
+side_pickups=false
 contract_reroll=""
 create_operative=""
 missions=1
@@ -165,7 +179,8 @@ while [[ $# -gt 0 ]]; do
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-archetype | \
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
 		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
-		--board-circumstance | --soloplay-mode | --set) plan_options+=("$1") ;;&
+		--board-circumstance | --soloplay-mode | --board-page | --board-category | --kill-enemies | --side-pickups | \
+		--set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -189,6 +204,10 @@ while [[ $# -gt 0 ]]; do
 	--havoc-mission) havoc_mission=true; shift ;;
 	--board-circumstance) board_circumstance=true; shift ;;
 	--soloplay-mode) soloplay_mode="$2"; shift 2 ;;
+	--board-page) board_page="$2"; shift 2 ;;
+	--board-category) board_category="$2"; shift 2 ;;
+	--kill-enemies) kill_enemies=true; shift ;;
+	--side-pickups) side_pickups=true; shift ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
 	--mods) mods="$2"; shift 2 ;;
 	--pre-launch) pre_launch="$2"; shift 2 ;;
@@ -259,6 +278,15 @@ fi
 [[ "$havoc_mission" == false || "$stop_at" == hub_mission ]] || die "--havoc-mission needs --stop-at hub_mission"
 [[ "$havoc_mission" == false || "$board_mission" == false ]] || die "--havoc-mission and --board-mission exclude each other"
 [[ "$board_circumstance" == false || "$board_mission" == true ]] || die "--board-circumstance needs --board-mission"
+[[ -z "$board_page" || "$board_page" =~ ^(uprising|malice|heresy|damnation|auric|highest)$ ]] ||
+	die "--board-page takes uprising, malice, heresy, damnation, auric or highest"
+[[ -z "$board_page" || "$board_mission" == true ]] || die "--board-page needs --board-mission"
+[[ -z "$board_category" || "$board_category" == common || "$board_category" == maelstrom ]] ||
+	die "--board-category takes common or maelstrom"
+[[ -z "$board_category" || "$board_mission" == true ]] || die "--board-category needs --board-mission"
+# The kills and side pickups run beside the run-through's path.
+[[ "$kill_enemies" == false || "$mission_end" == run_through ]] || die "--kill-enemies needs --mission-end run_through"
+[[ "$side_pickups" == false || "$mission_end" == run_through ]] || die "--side-pickups needs --mission-end run_through"
 [[ "$soloplay_mode" == normal || "$soloplay_mode" == expedition ]] || die "--soloplay-mode takes normal or expedition"
 if [[ "$soloplay_mode" == expedition ]]; then
 	# SoloPlay's launcher starts the expedition; it has no single main path to run through.
@@ -423,6 +451,10 @@ else
 		printf 'havoc_mission=%s\n' "$havoc_mission"
 		printf 'board_circumstance=%s\n' "$board_circumstance"
 		printf 'soloplay_mode=%s\n' "$soloplay_mode"
+		[[ -z "$board_page" ]] || printf 'board_page=%s\n' "$board_page"
+		[[ -z "$board_category" ]] || printf 'board_category=%s\n' "$board_category"
+		printf 'kill_enemies=%s\n' "$kill_enemies"
+		printf 'side_pickups=%s\n' "$side_pickups"
 		for entry in "${extra_keys[@]}"; do
 			printf '%s\n' "$entry"
 		done
