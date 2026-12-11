@@ -24,8 +24,8 @@ local function json_escape(value)
 			return "\\\\"
 		end
 
-		if char == "\"" then
-			return "\\\""
+		if char == '"' then
+			return '\\"'
 		end
 
 		if char == "\b" then
@@ -53,17 +53,17 @@ local function json_escape(value)
 end
 
 local function json_string(value)
-	return "\"" .. json_escape(value) .. "\""
+	return '"' .. json_escape(value) .. '"'
 end
 
 local function encode_entry(entry)
 	return table.concat({
 		"  {",
-		"    \"template_id\": " .. json_string(entry.template_id) .. ",",
-		"    \"gl_name\": " .. json_string(entry.gl_name) .. ",",
-		"    \"pattern\": " .. json_string(entry.pattern) .. ",",
-		"    \"mark\": " .. json_string(entry.mark) .. ",",
-		"    \"family\": " .. json_string(entry.family),
+		'    "template_id": ' .. json_string(entry.template_id) .. ",",
+		'    "gl_name": ' .. json_string(entry.gl_name) .. ",",
+		'    "pattern": ' .. json_string(entry.pattern) .. ",",
+		'    "mark": ' .. json_string(entry.mark) .. ",",
+		'    "family": ' .. json_string(entry.family),
 		"  }",
 	}, "\n")
 end
@@ -102,7 +102,12 @@ local function collect_weapon_entries()
 			local mark = Items.weapon_lore_mark_name(item)
 			local family = Items.weapon_lore_family_name(item)
 
-			if not is_missing(template_id) and not is_missing(pattern) and not is_missing(mark) and not is_missing(family) then
+			if
+				not is_missing(template_id)
+				and not is_missing(pattern)
+				and not is_missing(mark)
+				and not is_missing(family)
+			then
 				if not by_template_id[template_id] then
 					by_template_id[template_id] = {
 						template_id = template_id,
@@ -180,14 +185,20 @@ mod:command("weapon_diag", "Show diagnostic info about cached MasterItems.", fun
 			local is_npc = false
 			if item.archetypes then
 				for _, arch in pairs(item.archetypes) do
-					if arch == "npc" then is_npc = true end
+					if arch == "npc" then
+						is_npc = true
+					end
 				end
 			end
 
 			if is_npc then
-				if not sample_npc then sample_npc = {id = id, item = item} end
+				if not sample_npc then
+					sample_npc = { id = id, item = item }
+				end
 			else
-				if not sample_player then sample_player = {id = id, item = item} end
+				if not sample_player then
+					sample_player = { id = id, item = item }
+				end
 			end
 
 			if item.weapon_template and item.weapon_template ~= "" then
@@ -196,9 +207,15 @@ mod:command("weapon_diag", "Show diagnostic info about cached MasterItems.", fun
 			local p = Items.weapon_lore_pattern_name(item)
 			local m = Items.weapon_lore_mark_name(item)
 			local f = Items.weapon_lore_family_name(item)
-			if p and p ~= "n/a" and p ~= "" then has_pattern = has_pattern + 1 end
-			if m and m ~= "n/a" and m ~= "" then has_mark = has_mark + 1 end
-			if f and f ~= "n/a" and f ~= "" then has_family = has_family + 1 end
+			if p and p ~= "n/a" and p ~= "" then
+				has_pattern = has_pattern + 1
+			end
+			if m and m ~= "n/a" and m ~= "" then
+				has_mark = has_mark + 1
+			end
+			if f and f ~= "n/a" and f ~= "" then
+				has_family = has_family + 1
+			end
 		end
 	end
 
@@ -214,8 +231,12 @@ mod:command("weapon_diag", "Show diagnostic info about cached MasterItems.", fun
 
 	-- Dump sample weapons to file for inspection (prefer player over NPC)
 	local samples = {}
-	if sample_player then samples[#samples + 1] = {label = "PLAYER WEAPON", data = sample_player} end
-	if sample_npc then samples[#samples + 1] = {label = "NPC WEAPON", data = sample_npc} end
+	if sample_player then
+		samples[#samples + 1] = { label = "PLAYER WEAPON", data = sample_player }
+	end
+	if sample_npc then
+		samples[#samples + 1] = { label = "NPC WEAPON", data = sample_npc }
+	end
 
 	if #samples > 0 then
 		local lines = {}

@@ -2,15 +2,12 @@ import contextlib
 import io
 import json
 import sqlite3
-import sys
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-
-import item_catalog  # noqa: E402
+import item_catalog
 
 SCHEMA = (
     "CREATE TABLE resources (resource_id INT64 PRIMARY KEY, url TEXT NOT NULL, headers TEXT, body BLOB, "

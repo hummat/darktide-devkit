@@ -42,7 +42,8 @@ local armed = false
 
 -- JSON string quoting, as FullSoloProbe capture.lua does it. Lua strings are UTF-8 bytes, so only
 -- control characters, quotes and backslashes need escapes.
-local ESCAPES = { ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
+local ESCAPES =
+	{ ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
 local function quote(s)
 	return '"' .. s:gsub('[%c"\\]', function(c)
@@ -208,8 +209,11 @@ local function collect_items(MasterItems)
 	local items, named, perks = {}, 0, 0
 
 	for id, item in pairs(MasterItems.get_cached()) do
-		if type(item) == "table" and (type(item.display_name) == "string" and item.display_name ~= "" or is_perk(item)) then
-			local description_key = type(item.description) == "string" and item.description ~= "" and item.description or nil
+		if
+			type(item) == "table" and (type(item.display_name) == "string" and item.display_name ~= "" or is_perk(item))
+		then
+			local description_key = type(item.description) == "string" and item.description ~= "" and item.description
+				or nil
 			local record = text_record(item.display_name, description_key)
 
 			if type(item.trait) == "string" and item.trait ~= "" then
@@ -363,7 +367,9 @@ local function dump()
 	out[#out + 1] = '  "format": 1,'
 	out[#out + 1] = '  "language": ' .. scalar(localization_manager():language()) .. ","
 	out[#out + 1] = '  "game_version": ' .. scalar(settings.game_version) .. ","
-	out[#out + 1] = '  "content_revision": ' .. scalar(settings.content_revision or rawget(_G, "LOCAL_CONTENT_REVISION")) .. ","
+	out[#out + 1] = '  "content_revision": '
+		.. scalar(settings.content_revision or rawget(_G, "LOCAL_CONTENT_REVISION"))
+		.. ","
 	out[#out + 1] = '  "engine_revision": ' .. scalar(rawget(_G, "BUILD_IDENTIFIER")) .. ","
 	out[#out + 1] = '  "catalog_version": ' .. scalar(catalog_ok and catalog_version or nil) .. ","
 
@@ -396,7 +402,15 @@ local function run_dump()
 		mod:echo("loc_dump: failed: " .. tostring(talent_count))
 	else
 		dumped = true
-		mod:echo(string.format("loc_dump: wrote %d items, %d perks, %d talents to %s", item_count, perk_count, talent_count, PATH))
+		mod:echo(
+			string.format(
+				"loc_dump: wrote %d items, %d perks, %d talents to %s",
+				item_count,
+				perk_count,
+				talent_count,
+				PATH
+			)
+		)
 	end
 end
 

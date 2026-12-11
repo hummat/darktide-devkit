@@ -28,8 +28,8 @@ local function json_escape(value)
 			return "\\\\"
 		end
 
-		if char == "\"" then
-			return "\\\""
+		if char == '"' then
+			return '\\"'
 		end
 
 		if char == "\b" then
@@ -57,7 +57,7 @@ local function json_escape(value)
 end
 
 local function json_string(value)
-	return "\"" .. json_escape(value) .. "\""
+	return '"' .. json_escape(value) .. '"'
 end
 
 local function is_array(value)
@@ -150,7 +150,10 @@ local function json_encode(value, indent)
 	local encoded_items = {}
 
 	for index, key in ipairs(keys) do
-		encoded_items[index] = child_padding .. json_string(tostring(key)) .. ": " .. json_encode(value[key], child_indent)
+		encoded_items[index] = child_padding
+			.. json_string(tostring(key))
+			.. ": "
+			.. json_encode(value[key], child_indent)
 	end
 
 	return "{\n" .. table.concat(encoded_items, ",\n") .. "\n" .. padding .. "}"
@@ -321,7 +324,9 @@ local function traitlike_description(traitlike)
 		return sanitize_display_text(tostring(traitlike and traitlike.id or "unknown"))
 	end
 
-	return sanitize_display_text(Items.trait_description(trait_item, traitlike.rarity, traitlike.value) or Items.display_name(trait_item))
+	return sanitize_display_text(
+		Items.trait_description(trait_item, traitlike.rarity, traitlike.value) or Items.display_name(trait_item)
+	)
 end
 
 local function traitlike_name(traitlike)

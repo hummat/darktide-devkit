@@ -25,8 +25,8 @@ local function json_escape(value)
 			return "\\\\"
 		end
 
-		if char == "\"" then
-			return "\\\""
+		if char == '"' then
+			return '\\"'
 		end
 
 		if char == "\b" then
@@ -54,7 +54,7 @@ local function json_escape(value)
 end
 
 local function json_string(value)
-	return "\"" .. json_escape(value) .. "\""
+	return '"' .. json_escape(value) .. '"'
 end
 
 local function encode_string_array(values)
@@ -74,11 +74,11 @@ end
 local function encode_entry(entry)
 	return table.concat({
 		"  {",
-		"    \"master_item_id\": " .. json_string(entry.master_item_id) .. ",",
-		"    \"display_name\": " .. json_string(entry.display_name) .. ",",
-		"    \"display_name_key\": " .. json_string(entry.display_name_key) .. ",",
-		"    \"slots\": " .. encode_string_array(entry.slots) .. ",",
-		"    \"archetypes\": " .. encode_string_array(entry.archetypes),
+		'    "master_item_id": ' .. json_string(entry.master_item_id) .. ",",
+		'    "display_name": ' .. json_string(entry.display_name) .. ",",
+		'    "display_name_key": ' .. json_string(entry.display_name_key) .. ",",
+		'    "slots": ' .. encode_string_array(entry.slots) .. ",",
+		'    "archetypes": ' .. encode_string_array(entry.archetypes),
 		"  }",
 	}, "\n")
 end

@@ -16,15 +16,15 @@ class RunnerOptionTest(unittest.TestCase):
     def refused(self, *args):
         with tempfile.TemporaryDirectory() as game_dir:
             env = dict(os.environ, DARKTIDE_DIR=game_dir, DARKTIDE_LOG_DIR=game_dir)
-            result = subprocess.run(
-                ["bash", str(RUNNER), *args], capture_output=True, text=True, env=env, timeout=10
-            )
+            result = subprocess.run(["bash", str(RUNNER), *args], capture_output=True, text=True, env=env, timeout=10)
             self.assertEqual(list(Path(game_dir).iterdir()), [], "runner wrote into the game directory")
         self.assertEqual(result.returncode, 2, result.stderr)
         return result.stderr
 
     def test_unknown_archetype(self):
-        self.assertIn("--create-operative takes veteran", self.refused("--create-operative", "space_marine", "--stop-at", "hub"))
+        self.assertIn(
+            "--create-operative takes veteran", self.refused("--create-operative", "space_marine", "--stop-at", "hub")
+        )
 
     def test_default_stop_at_mission(self):
         self.assertIn("needs --stop-at main_menu, hub or hub_mission", self.refused("--create-operative", "zealot"))
@@ -63,7 +63,9 @@ class RunnerOptionTest(unittest.TestCase):
     def test_select_archetype_not_a_choice(self):
         for value in ("2", "space_marine", "veteran:0", "veteran:"):
             with self.subTest(value=value):
-                self.assertIn("--select-archetype takes ARCHETYPE or ARCHETYPE:K", self.refused("--select-archetype", value))
+                self.assertIn(
+                    "--select-archetype takes ARCHETYPE or ARCHETYPE:K", self.refused("--select-archetype", value)
+                )
 
     def test_unknown_craft_op(self):
         stderr = self.refused("--stop-at", "hub", "--buy-offer", "credits", "--craft", "upgrade_rarity,reroll_perk")
@@ -132,7 +134,9 @@ class RunnerOptionTest(unittest.TestCase):
     def test_run_through_extras_without_run_through(self):
         for flag in ("--kill-enemies", "--side-pickups"):
             with self.subTest(flag=flag):
-                self.assertIn(flag + " needs --mission-end run_through", self.refused("--mission-end", "complete", flag))
+                self.assertIn(
+                    flag + " needs --mission-end run_through", self.refused("--mission-end", "complete", flag)
+                )
 
     def test_unknown_soloplay_mode(self):
         self.assertIn("--soloplay-mode takes normal or expedition", self.refused("--soloplay-mode", "mortis"))
@@ -166,28 +170,39 @@ class LogEndTest(unittest.TestCase):
             # The bundle database as dtkit-patch leaves it names DML's boot bundle patch.
             (root / "game" / "bundle").mkdir()
             (root / "game" / "bundle" / "bundle_database.data").write_bytes(
-                b"\x00\x01" + (b"9ba626afa44a3aa3.patch_999" if patched else b"9ba626afa44a3aa3.stream") + b"\x00")
+                b"\x00\x01" + (b"9ba626afa44a3aa3.patch_999" if patched else b"9ba626afa44a3aa3.stream") + b"\x00"
+            )
             (root / "logs").mkdir()
             (root / "log.txt").write_bytes(log_text.encode())
             stubs = root / "bin"
             stubs.mkdir()
             (stubs / "steam").write_text(f'#!/bin/sh\ncp "{root}/log.txt" "{root}/logs/console-1.log"\n')
             # With game_until_killed, a game process runs from the launch until the runner's pkill.
-            running = (f'[ -e "{root}/logs/console-1.log" ] && [ ! -e "{root}/killed" ] && echo 4242 && exit 0\n'
-                       if game_until_killed else "") + "exit 1\n"
+            running = (
+                f'[ -e "{root}/logs/console-1.log" ] && [ ! -e "{root}/killed" ] && echo 4242 && exit 0\n'
+                if game_until_killed
+                else ""
+            ) + "exit 1\n"
             (stubs / "pgrep").write_text("#!/bin/sh\n" + running)
             (stubs / "pkill").write_text(f'#!/bin/sh\ntouch "{root}/killed"\n')
             for stub in stubs.iterdir():
                 stub.chmod(0o755)
-            env = dict(os.environ, DARKTIDE_DIR=str(root / "game"), DARKTIDE_LOG_DIR=str(root / "logs"),
-                       PATH=f"{stubs}:{os.environ['PATH']}")
-            return subprocess.run(["bash", str(RUNNER), "--manual"], capture_output=True, text=True, env=env,
-                                  timeout=30)
+            env = dict(
+                os.environ,
+                DARKTIDE_DIR=str(root / "game"),
+                DARKTIDE_LOG_DIR=str(root / "logs"),
+                PATH=f"{stubs}:{os.environ['PATH']}",
+            )
+            return subprocess.run(
+                ["bash", str(RUNNER), "--manual"], capture_output=True, text=True, env=env, timeout=30
+            )
 
     def test_log_end_inside_a_dump_is_not_the_end(self):
-        result = self.manual_run("00:35:43.834 [Application] Lua signals application exit.\n"
-                                 "promise dump {\n[Log end]\n}\n"
-                                 "[D3D12_RESOURCE] Render Target '#ID[1]' was not released\n")
+        result = self.manual_run(
+            "00:35:43.834 [Application] Lua signals application exit.\n"
+            "promise dump {\n[Log end]\n}\n"
+            "[D3D12_RESOURCE] Render Target '#ID[1]' was not released\n"
+        )
         self.assertIn("[Log end] MISSING", result.stdout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
@@ -198,9 +213,11 @@ class LogEndTest(unittest.TestCase):
 
     def test_crash_kills_the_game_at_its_reporter_and_fails(self):
         # The end of FullSolo's run 22j: an engine crash block, then [Log end], and the game kept running.
-        result = self.manual_run("11:17:23.002 <<Crash>>Access violation (0xc0000005) in build 1\n<</Crash>>\n"
-                                 "<<Error Context>>\nunload package\t#ID[1]\n<</Error Context>>\n[Log end]\n",
-                                 game_until_killed=True)
+        result = self.manual_run(
+            "11:17:23.002 <<Crash>>Access violation (0xc0000005) in build 1\n<</Crash>>\n"
+            "<<Error Context>>\nunload package\t#ID[1]\n<</Error Context>>\n[Log end]\n",
+            game_until_killed=True,
+        )
         self.assertIn("game crashed and still runs at its crash reporter; killed it", result.stdout)
         self.assertEqual(result.returncode, 1, "a crashed session passed: " + result.stdout + result.stderr)
 

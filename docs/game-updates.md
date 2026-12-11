@@ -3,16 +3,16 @@
 BetterBots, FullSolo, Hadron's Blessing and this devkit all read the decompiled Darktide source
 ([Aussiemon/Darktide-Source-Code](https://github.com/Aussiemon/Darktide-Source-Code), one commit per
 game version, subject `Added Version 1.14.1 12-08-26`). Each repo pins the revision it was last
-checked against, and they share two pieces of CI from this repo: CI on push checks the pinned
-revision, and an hourly drift job checks the newest one, so a patch that breaks a repo opens an issue
-there before anyone pushes to it.
+checked against, and they share CI from this repo: CI on push checks the pinned revision, and an
+hourly drift job checks the newest one, so a patch that breaks a repo opens an issue there before
+anyone pushes to it.
 
 | Repo | Pin | CI (pinned revision) | Drift check (newest revision) |
 | --- | --- | --- | --- |
 | [BetterBots](https://github.com/hummat/BetterBots) | `darktide-source.json` | `make check-ci` | `make patch-check`: hook targets, module paths, engine fields |
-| [FullSolo](https://github.com/hummat/FullSolo) | `darktide-source.json` | `make check` | `make engine-check`: hook targets, module paths, the reviewed backend request inventory, the game's backend clients through the router |
+| [FullSolo](https://github.com/hummat/FullSolo) | `darktide-source.json` | `make check-ci` | `make engine-check`: hook targets, module paths, the reviewed backend request inventory, the game's backend clients through the router |
 | [Hadron's Blessing](https://github.com/hummat/hadrons-blessing) | `data/ground-truth/source-snapshots/manifest.json` | `make check` | `make source-check`: regenerates all data from the newest revision and fails when `make check` fails or a tracked file changes; a revision that changes no data passes with the old pin |
-| darktide-devkit | `darktide-source.json` | `make check` | `make engine-check`: module paths and hook targets of the mods |
+| darktide-devkit | `darktide-source.json` | `make check-ci` | `make engine-check`: module paths and hook targets of the mods |
 
 A pin is a JSON object with `git_revision` (the full commit hash) and `game_version`. Hadron's
 Blessing's manifest has more fields (`id`, `created_at`, `localization_notes`) and is the source
@@ -29,6 +29,22 @@ snapshot its records cite.
 - uses: hummat/darktide-devkit/.github/actions/darktide-source@main
   with:
     pin-file: data/ground-truth/source-snapshots/manifest.json # only where the pin lives elsewhere
+```
+
+`.github/workflows/darktide-check.yml` is the reusable CI of BetterBots, FullSolo and this repo.
+The three share one toolchain and the same `make` targets (`format`, `format-check`, `lint`,
+`lsp-check`, `type`, `test`, `check`, `check-ci`): LuaJIT, the game's Lua, with busted and luacheck
+from LuaRocks, StyLua, lua-language-server, shellcheck, ripgrep and, when the repo has a
+`pyproject.toml`, uv with its dev group (ruff, pyright, pytest). The workflow checks out the caller
+with its pinned source next to it and runs `check` (default `make check-ci`); on pull requests a
+second job checks the commit subjects against Conventional Commits. StyLua and lua-language-server
+versions are pinned in the workflow; keep local installs on the same versions, since a newer StyLua
+can format differently.
+
+```yaml
+jobs:
+  check:
+    uses: hummat/darktide-devkit/.github/workflows/darktide-check.yml@main
 ```
 
 `.github/workflows/darktide-engine-drift.yml` is a reusable workflow. It checks out the caller and the

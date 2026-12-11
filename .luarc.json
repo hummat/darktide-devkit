@@ -1,0 +1,40 @@
+{
+	"$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+	"runtime": {
+		"version": "LuaJIT"
+	},
+	"diagnostics": {
+		"globals": [
+			"APPLICATION_SETTINGS",
+			"Application",
+			"BUILD_IDENTIFIER",
+			"HEALTH_ALIVE",
+			"LOCAL_CONTENT_REVISION",
+			"Localize",
+			"Managers",
+			"Mods",
+			"ScriptUnit",
+			"Unit",
+			"Vector3",
+			"Vector3Box",
+			"fassert",
+			"get_mod",
+			"new_mod"
+		]
+	},
+	"workspace": {
+		"checkThirdParty": false,
+		"ignoreDir": [
+			"tests",
+			".worktrees",
+			".lua",
+			".luarocks"
+		]
+	},
+	"format": {
+		"enable": false
+	},
+	"telemetry": {
+		"enable": false
+	}
+}

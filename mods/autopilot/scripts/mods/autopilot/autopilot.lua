@@ -2,8 +2,6 @@
 -- working directory and launches the game. Without that file this mod does nothing. The plan is
 -- deleted as soon as it is read, so a later manual launch never repeats the run.
 local mod = get_mod("autopilot")
--- Engine globals used by the run-through.
--- luacheck: read globals HEALTH_ALIVE Vector3 Vector3Box
 
 -- Constants live in a few tables by feature: the main chunk stays well below Lua's limit of 200
 -- local variables.
@@ -43,10 +41,18 @@ local HUB = {
 	-- stop_at values that go to the hub and run the hub checks there.
 	STOPS = { hub = true, hub_mission = true },
 	-- Hub facilities and their PlayerProgressionUnlocks keys (view_interaction.lua:13-18).
-	FACILITIES = { "credits_vendor_background_view", "crafting_view", "contracts_background_view",
-		"cosmetics_vendor_background_view" },
-	FACILITY_UNLOCKS = { credits_vendor_background_view = "credits_vendor", crafting_view = "crafting",
-		contracts_background_view = "contracts", cosmetics_vendor_background_view = "cosmetics_vendor" },
+	FACILITIES = {
+		"credits_vendor_background_view",
+		"crafting_view",
+		"contracts_background_view",
+		"cosmetics_vendor_background_view",
+	},
+	FACILITY_UNLOCKS = {
+		credits_vendor_background_view = "credits_vendor",
+		crafting_view = "crafting",
+		contracts_background_view = "contracts",
+		cosmetics_vendor_background_view = "cosmetics_vendor",
+	},
 	VENDOR_VIEW = "credits_vendor_background_view",
 	JOURNEY_WAIT_S = 30, -- for the journey data once the player stands in the hub
 	VIEW_WAIT_S = 10, -- for a facility view to become active
@@ -64,10 +70,33 @@ local HUB = {
 	RETURN_MENU_S = 60,
 }
 local PLAN_KEYS = {
-	"timeout_s", "stop_at", "duration_s", "mission_end", "after_end", "invulnerable", "select_archetype", "buy_offer",
-	"buy_kind", "equip_bought", "craft", "buy_blessing", "talents", "claim_penances", "contracts", "contract_reroll",
-	"create_operative", "missions", "buy_cosmetic", "board_mission", "havoc_mission", "board_circumstance",
-	"soloplay_mode", "board_page", "board_category", "kill_enemies", "side_pickups",
+	"timeout_s",
+	"stop_at",
+	"duration_s",
+	"mission_end",
+	"after_end",
+	"invulnerable",
+	"select_archetype",
+	"buy_offer",
+	"buy_kind",
+	"equip_bought",
+	"craft",
+	"buy_blessing",
+	"talents",
+	"claim_penances",
+	"contracts",
+	"contract_reroll",
+	"create_operative",
+	"missions",
+	"buy_cosmetic",
+	"board_mission",
+	"havoc_mission",
+	"board_circumstance",
+	"soloplay_mode",
+	"board_page",
+	"board_category",
+	"kill_enemies",
+	"side_pickups",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
 -- fetches (contracts.lua:6-9 creates a missing contract) and new operatives; craft, equip_bought,
@@ -75,14 +104,22 @@ local PLAN_KEYS = {
 -- backend: its descriptor sets FULLSOLO_OFFLINE once no request can reach the live account, so an
 -- unattended run changes none of these on an online account. The check runs at every update; a load
 -- order in which it runs before FullSoloOffline's descriptor can only make it refuse.
-local ACCOUNT_KEYS = { "buy_offer", "buy_blessing", "talents", "claim_penances", "contracts", "create_operative",
-	"buy_cosmetic" }
+local ACCOUNT_KEYS =
+	{ "buy_offer", "buy_blessing", "talents", "claim_penances", "contracts", "create_operative", "buy_cosmetic" }
 -- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
 local PLAN_COUNTS = { contract_reroll = true, missions = true }
 -- Archetype names (archetype_settings.lua:3-22; archetypes.lua:6-22 names each archetype after its
 -- settings file); a backend character's archetype is one of them (profiles_service.lua:47-51).
-local ARCHETYPE_NAMES = { veteran = true, zealot = true, psyker = true, ogryn = true, adamant = true, broker = true,
-	cryptic = true, dauntless = true }
+local ARCHETYPE_NAMES = {
+	veteran = true,
+	zealot = true,
+	psyker = true,
+	ogryn = true,
+	adamant = true,
+	broker = true,
+	cryptic = true,
+	dauntless = true,
+}
 local PLAN_DEFAULTS = {
 	missions = 1,
 	timeout_s = 1200,
@@ -132,12 +169,21 @@ local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
 -- replace_trait) and the barter view's sacrifice (crafting_mechanicus_barter_items_view.lua:1512-1529).
 -- The plan lists them comma-separated, run in that order.
 local CRAFT = {
-	OP_NAMES = { upgrade_rarity = true, add_expertise = true, replace_perk = true, replace_blessing = true,
-		sacrifice = true },
+	OP_NAMES = {
+		upgrade_rarity = true,
+		add_expertise = true,
+		replace_perk = true,
+		replace_blessing = true,
+		sacrifice = true,
+	},
 	-- The modify view's recipe of each operation; it offers a recipe for the item only when the
 	-- recipe's validation_function allows the item (view_element_crafting_recipe.lua:164-177).
-	OP_RECIPES = { upgrade_rarity = "upgrade_item", add_expertise = "upgrade_expertise",
-		replace_perk = "replace_perk", replace_blessing = "replace_trait" },
+	OP_RECIPES = {
+		upgrade_rarity = "upgrade_item",
+		add_expertise = "upgrade_expertise",
+		replace_perk = "replace_perk",
+		replace_blessing = "replace_trait",
+	},
 	-- The item types the barter view lists for a sacrifice (crafting_mechanicus_barter_items_view.lua:41-46).
 	SACRIFICE_ITEM_TYPES = { WEAPON_MELEE = true, WEAPON_RANGED = true },
 	-- The items the modify view lists (crafting_mechanicus_modify_view.lua:36-51).
@@ -157,7 +203,10 @@ local TALENTS = {
 	PROFILE_UTILS_PATH = "scripts/utilities/profile_utils",
 	SYNC_WAIT_S = 10,
 }
+-- Both stay nil without a plan file; no step runs then, so the steps read them as tables.
+---@type table<string, string>
 local _raw_plan
+---@type table<string, any>
 local _plan
 local _clock = 0
 local _last_menu_action_t
@@ -310,6 +359,7 @@ local function _parse_plan(text)
 
 	for _, key in ipairs(PLAN_KEYS) do
 		local text_value = raw[key]
+		---@type boolean|number|string|string[]|nil
 		local value = text_value and _parse_value(key, text_value)
 		if value == nil then
 			value = PLAN_DEFAULTS[key]
@@ -439,47 +489,53 @@ local function _select_operative()
 	local function fail(reason)
 		selection.state, selection.reason = "failed", reason
 	end
-	Managers.backend.interfaces.characters:fetch():next(function(characters)
-		local character_id, count = nil, 0
-		for _, character in ipairs(characters or {}) do
-			if character.archetype == archetype then
-				count = count + 1
-				if count == k then
-					character_id = character.id
+	Managers.backend.interfaces.characters
+		:fetch()
+		:next(function(characters)
+			local character_id, count = nil, 0
+			for _, character in ipairs(characters or {}) do
+				if character.archetype == archetype then
+					count = count + 1
+					if count == k then
+						character_id = character.id
+						break
+					end
+				end
+			end
+			if not character_id then
+				return fail(string.format("no %s operative %d (backend lists %d)", archetype, k, count))
+			end
+			local view = Managers.ui:view_instance("main_menu_view")
+			local index
+			for i, widget in ipairs(view and view._character_list_widgets or {}) do
+				local profile = widget.content.profile
+				if profile and profile.character_id == character_id then
+					index = i
 					break
 				end
 			end
-		end
-		if not character_id then
-			return fail(string.format("no %s operative %d (backend lists %d)", archetype, k, count))
-		end
-		local view = Managers.ui:view_instance("main_menu_view")
-		local index
-		for i, widget in ipairs(view and view._character_list_widgets or {}) do
-			local profile = widget.content.profile
-			if profile and profile.character_id == character_id then
-				index = i
-				break
+			if not index then
+				return fail(string.format("main menu does not list %s operative %d", archetype, k))
 			end
-		end
-		if not index then
-			return fail(string.format("main menu does not list %s operative %d", archetype, k))
-		end
 
-		view:_on_character_widget_selected(index, true)
-		selection.state = "selected"
-		_log(string.format("main menu operative archetype=%s k=%d", archetype, k))
-		if _plan.stop_at == "main_menu" then
-			_selection_write = "pending"
-			Managers.data_service.account:set_selected_character_id(character_id):next(function()
-				_selection_write = "ok"
-			end):catch(function()
-				_selection_write = "failed"
-			end)
-		end
-	end):catch(function(error)
-		fail("characters fetch failed (" .. _short_reason(error) .. ")")
-	end)
+			view:_on_character_widget_selected(index, true)
+			selection.state = "selected"
+			_log(string.format("main menu operative archetype=%s k=%d", archetype, k))
+			if _plan.stop_at == "main_menu" then
+				_selection_write = "pending"
+				Managers.data_service.account
+					:set_selected_character_id(character_id)
+					:next(function()
+						_selection_write = "ok"
+					end)
+					:catch(function()
+						_selection_write = "failed"
+					end)
+			end
+		end)
+		:catch(function(error)
+			fail("characters fetch failed (" .. _short_reason(error) .. ")")
+		end)
 end
 
 -- Wallets decorated by StoreService._decorate_wallets: by_type finds the wallet whose
@@ -503,20 +559,26 @@ end
 local function _start_state_report()
 	local report = { started_t = _clock }
 	_state_report = report
-	Managers.data_service.store:combined_wallets():next(function(wallets)
-		report.wallets = wallets
-	end):catch(function(error)
-		report.wallets, report.wallet_error = false, _short_reason(error)
-	end)
-	Managers.data_service.gear:fetch_gear():next(function(gear)
-		local count = 0
-		for _ in pairs(gear or {}) do
-			count = count + 1
-		end
-		report.gear = count
-	end):catch(function()
-		report.gear = false
-	end)
+	Managers.data_service.store
+		:combined_wallets()
+		:next(function(wallets)
+			report.wallets = wallets
+		end)
+		:catch(function(error)
+			report.wallets, report.wallet_error = false, _short_reason(error)
+		end)
+	Managers.data_service.gear
+		:fetch_gear()
+		:next(function(gear)
+			local count = 0
+			for _ in pairs(gear or {}) do
+				count = count + 1
+			end
+			report.gear = count
+		end)
+		:catch(function()
+			report.gear = false
+		end)
 end
 
 -- True once the report has been echoed. A read that has not answered after MENU.RETRY_S is
@@ -546,8 +608,13 @@ local function _state_report_done()
 	-- HumanPlayer.profile human_player.lua:127).
 	local local_player = Managers.player:local_player(1)
 	local profile = _selected_profile() or (local_player and local_player:profile())
-	_log(string.format("operative level=%s gear=%s", tostring(profile and profile.current_level or "?"),
-		tostring(report.gear or "?")))
+	_log(
+		string.format(
+			"operative level=%s gear=%s",
+			tostring(profile and profile.current_level or "?"),
+			tostring(report.gear or "?")
+		)
+	)
 	return true
 end
 
@@ -634,44 +701,57 @@ local function _start_purchase()
 
 	local store = Managers.data_service.store
 	local catalogue_promise = armoury and store:get_credits_goods_store()
-		or currency == "marks" and store:get_marks_store_temporary() or store:get_credits_store()
-	catalogue_promise:next(function(catalogue)
-		local offers = catalogue and catalogue.offers or {}
-		local chosen, text
-		if armoury then
-			for _, entry in ipairs(_armoury_entries(offers, profile.archetype.name)) do
-				local amount = entry.level <= profile.current_level and affordable(entry.offer)
-				if amount then
-					chosen = entry.offer
-					text = string.format("armoury offer %d of %d price=%d credits weapon=%s", entry.index, #offers,
-						amount, entry.weapon)
-					break
+		or currency == "marks" and store:get_marks_store_temporary()
+		or store:get_credits_store()
+	catalogue_promise
+		:next(function(catalogue)
+			local offers = catalogue and catalogue.offers or {}
+			local chosen, text
+			if armoury then
+				for _, entry in ipairs(_armoury_entries(offers, profile.archetype.name)) do
+					local amount = entry.level <= profile.current_level and affordable(entry.offer)
+					if amount then
+						chosen = entry.offer
+						text = string.format(
+							"armoury offer %d of %d price=%d credits weapon=%s",
+							entry.index,
+							#offers,
+							amount,
+							entry.weapon
+						)
+						break
+					end
+				end
+			else
+				local kind = _plan.buy_kind
+				for i, offer in ipairs(offers) do
+					local amount = (not kind or offer.description and offer.description.type == kind)
+						and affordable(offer)
+					if amount then
+						chosen, text = offer, string.format("offer %d of %d price=%d %s", i, #offers, amount, currency)
+						break
+					end
 				end
 			end
-		else
-			local kind = _plan.buy_kind
-			for i, offer in ipairs(offers) do
-				local amount = (not kind or offer.description and offer.description.type == kind) and affordable(offer)
-				if amount then
-					chosen, text = offer, string.format("offer %d of %d price=%d %s", i, #offers, amount, currency)
-					break
-				end
+			if not chosen then
+				purchase.state = "failed"
+				purchase.reason = currency == "marks" and not _plan.buy_kind and "no affordable offer"
+					or string.format(
+						"no affordable active %s%soffer of %d",
+						armoury and "unlocked armoury " or "",
+						_plan.buy_kind and _plan.buy_kind .. " " or "",
+						#offers
+					)
+				return
 			end
-		end
-		if not chosen then
-			purchase.state = "failed"
-			purchase.reason = currency == "marks" and not _plan.buy_kind and "no affordable offer" or string.format(
-				"no affordable active %s%soffer of %d", armoury and "unlocked armoury " or "",
-				_plan.buy_kind and _plan.buy_kind .. " " or "", #offers)
-			return
-		end
-		purchase.text = text
-		return store:purchase_item(chosen):next(function(result)
-			purchase.state, purchase.items, purchase.item = "bought", #result.items, result.items[1]
+			purchase.text = text
+			return store:purchase_item(chosen):next(function(result)
+				purchase.state, purchase.items, purchase.item = "bought", #result.items, result.items[1]
+			end)
 		end)
-	end):catch(function(error)
-		purchase.state, purchase.reason = "failed", _short_reason(error)
-	end)
+		:catch(function(error)
+			purchase.state, purchase.reason = "failed", _short_reason(error)
+		end)
 end
 
 -- A failed purchase's echo and quit reason; buy_offer=marks names its currency.
@@ -724,14 +804,16 @@ local function _start_equip()
 	local required_level = gadget_slot and require(PROGRESSION_UNLOCKS_PATH)["gadget_slot_" .. gadget_slot]
 	local level = player:profile().current_level
 	if required_level and not (level and level >= required_level) then
-		equip.state, equip.reason = "failed", string.format("%s locked below level %d (operative level %s)", slot,
-			required_level, tostring(level))
+		equip.state, equip.reason =
+			"failed",
+			string.format("%s locked below level %d (operative level %s)", slot, required_level, tostring(level))
 		return
 	end
 
 	equip.slot, equip.gear_id, equip.master_id = slot, item.uuid, item.masterDataInstance.id
 	local peer_id, local_player_id = player:peer_id(), player:local_player_id()
-	Managers.data_service.profiles:equip_items_in_slots(player:character_id(), { [slot] = item.uuid }, {})
+	Managers.data_service.profiles
+		:equip_items_in_slots(player:character_id(), { [slot] = item.uuid }, {})
 		:next(function()
 			local connection = Managers.connection
 			if connection:is_host() then
@@ -740,7 +822,8 @@ local function _start_equip()
 				connection:send_rpc_server("rpc_notify_profile_changed", local_player_id)
 			end
 			equip.state = "equipped"
-		end):catch(function(error)
+		end)
+		:catch(function(error)
 			equip.state, equip.reason = "failed", _short_reason(error)
 		end)
 end
@@ -758,9 +841,15 @@ local function _item_summary(item)
 		return #parts > 0 and table.concat(parts, ",") or "none"
 	end
 	local expertise, has_expertise = require("scripts/utilities/items").expertise_level(item, true)
-	return string.format("master=%s rarity=%s level=%s perks=%s blessings=%s%s", tostring(item.name),
-		tostring(item.rarity), tostring(item.itemLevel), entries(item.perks), entries(item.traits),
-		has_expertise and " expertise=" .. expertise or "")
+	return string.format(
+		"master=%s rarity=%s level=%s perks=%s blessings=%s%s",
+		tostring(item.name),
+		tostring(item.rarity),
+		tostring(item.itemLevel),
+		entries(item.perks),
+		entries(item.traits),
+		has_expertise and " expertise=" .. expertise or ""
+	)
 end
 
 -- An operation the UI would not allow: its reason, and nil for the caller to return.
@@ -813,16 +902,19 @@ function CRAFT_OPS.add_expertise(op, item, recipes)
 			current = max_available
 		end
 		local recipe, ingredients = recipes.upgrade_expertise, { item = item }
-		local additional_data = { expertise_data = { start = start, current = current, max_available = max_available,
-			max = max } }
+		local additional_data =
+			{ expertise_data = { start = start, current = current, max_available = max_available, max = max } }
 		local allowed, reason = recipe.can_craft(ingredients, additional_data)
 		if not allowed then
 			return _refused(op, _recipe_refusal(reason))
 		end
 		local level = current / multiplier
 		op.args = string.format(" level=%d", level)
-		return Managers.data_service.crafting:add_weapon_expertise(item.gear_id, level,
-			recipe.get_costs(ingredients, additional_data))
+		return Managers.data_service.crafting:add_weapon_expertise(
+			item.gear_id,
+			level,
+			recipe.get_costs(ingredients, additional_data)
+		)
 	end)
 end
 
@@ -840,24 +932,40 @@ function CRAFT_OPS.replace_perk(op, item, recipes)
 		return _refused(op, _recipe_refusal(reason))
 	end
 	local crafting, perks_by_rank = Managers.data_service.crafting, nil
-	return crafting:get_item_crafting_metadata(item.name):next(function(data)
-		perks_by_rank = data.perks
-		return Managers.data_service.mastery:get_mastery_by_pattern(item.parent_pattern)
-	end):next(function(mastery_data)
-		local rank = next(mastery_data) and require("scripts/utilities/mastery").get_max_perk_rarity_unlocked_level(mastery_data)
-			or require("scripts/settings/item/rank_settings").max_perk_rank
-		local rank_perks = perks_by_rank[rank] and perks_by_rank[rank].perks or {}
-		for _, perk_name in ipairs(rank_perks) do
-			local ingredients = { item = item, existing_perk_index = 1, perk_ids = { perk_name },
-				perk_master_ids = { perk_name }, tiers = { rank } }
-			local context = { perk_items = { { name = perk_name, rarity = rank } }, max_rank = rank }
-			if recipe.can_craft(ingredients, context) then
-				op.args = string.format(" perk 1=%s rank=%d", perk_name, rank)
-				return crafting:replace_perk_in_weapon(item.gear_id, 1, perk_name, recipe.get_costs(ingredients), rank)
+	return crafting
+		:get_item_crafting_metadata(item.name)
+		:next(function(data)
+			perks_by_rank = data.perks
+			return Managers.data_service.mastery:get_mastery_by_pattern(item.parent_pattern)
+		end)
+		:next(function(mastery_data)
+			local rank = next(mastery_data)
+					and require("scripts/utilities/mastery").get_max_perk_rarity_unlocked_level(mastery_data)
+				or require("scripts/settings/item/rank_settings").max_perk_rank
+			---@cast perks_by_rank table the metadata step above set it
+			local rank_perks = perks_by_rank[rank] and perks_by_rank[rank].perks or {}
+			for _, perk_name in ipairs(rank_perks) do
+				local ingredients = {
+					item = item,
+					existing_perk_index = 1,
+					perk_ids = { perk_name },
+					perk_master_ids = { perk_name },
+					tiers = { rank },
+				}
+				local context = { perk_items = { { name = perk_name, rarity = rank } }, max_rank = rank }
+				if recipe.can_craft(ingredients, context) then
+					op.args = string.format(" perk 1=%s rank=%d", perk_name, rank)
+					return crafting:replace_perk_in_weapon(
+						item.gear_id,
+						1,
+						perk_name,
+						recipe.get_costs(ingredients),
+						rank
+					)
+				end
 			end
-		end
-		return _refused(op, string.format("no allowed rank %d perk of %d", rank, #rank_perks))
-	end)
+			return _refused(op, string.format("no allowed rank %d perk of %d", rank, #rank_perks))
+		end)
 end
 
 -- The blessing view lists the family's trait sticker book (replace_trait_view.lua:55-58) by rank,
@@ -880,10 +988,17 @@ function CRAFT_OPS.replace_blessing(op, item, recipes)
 		local recipe = recipes.replace_trait
 		for rank = 1, require("scripts/settings/item/rank_settings").max_trait_rank do
 			for _, name in ipairs(names) do
-				local ingredients = { item = item, existing_trait_index = 1, trait_ids = { name },
-					trait_master_ids = { name }, tiers = { rank } }
-				if sticker_book[name][rank] == "seen"
-					and recipe.can_craft(ingredients, { trait_items = { { name = name, rarity = rank } } }) then
+				local ingredients = {
+					item = item,
+					existing_trait_index = 1,
+					trait_ids = { name },
+					trait_master_ids = { name },
+					tiers = { rank },
+				}
+				if
+					sticker_book[name][rank] == "seen"
+					and recipe.can_craft(ingredients, { trait_items = { { name = name, rarity = rank } } })
+				then
 					op.args = string.format(" blessing 1=%s rank=%d", name, rank)
 					return crafting:replace_trait_in_weapon(item.gear_id, 1, name, rank, recipe.get_costs(ingredients))
 				end
@@ -907,29 +1022,43 @@ function CRAFT_OPS.sacrifice(op, item)
 	local settings = Managers.data_service.crafting:get_sacrifice_mastery_costs() or {}
 	local expertise_text, has_expertise = require("scripts/utilities/items").expertise_level(item, true)
 	local min_rarity = settings.minimumRarity and settings.minimumRarity + 1 or 0
-	if item.no_crafting or not item.parent_pattern or not item.rarity or min_rarity > item.rarity or not has_expertise
-		or (tonumber(expertise_text) or 0) < (settings.minimumExpertiseLevel or 0) then
+	if
+		item.no_crafting
+		or not item.parent_pattern
+		or not item.rarity
+		or min_rarity > item.rarity
+		or not has_expertise
+		or (tonumber(expertise_text) or 0) < (settings.minimumExpertiseLevel or 0)
+	then
 		return _refused(op, "not on the sacrifice list")
 	end
 	local pattern, mastery, xp_before = item.parent_pattern, Managers.data_service.mastery, nil
 	op.args = " track=" .. pattern
-	return mastery:get_mastery_by_pattern(pattern):next(function(mastery_data)
-		xp_before = mastery_data.current_xp
-		return Managers.data_service.crafting:extract_weapon_mastery(pattern, { item.gear_id })
-	end):next(function(result)
-		for _, gear_id in ipairs(result.gear_ids) do
-			if gear_id == item.gear_id then
-				op.amount = result.amount
-				return mastery:get_mastery_by_pattern(pattern)
+	return mastery
+		:get_mastery_by_pattern(pattern)
+		:next(function(mastery_data)
+			xp_before = mastery_data.current_xp
+			return Managers.data_service.crafting:extract_weapon_mastery(pattern, { item.gear_id })
+		end)
+		:next(function(result)
+			for _, gear_id in ipairs(result.gear_ids) do
+				if gear_id == item.gear_id then
+					op.amount = result.amount
+					return mastery:get_mastery_by_pattern(pattern)
+				end
 			end
-		end
-		return _refused(op, "item not sacrificed")
-	end):next(function(mastery_data)
-		if not op.reason then
-			op.after = string.format("mastery_xp=%s->%s amount=%s", tostring(xp_before),
-				tostring(mastery_data.current_xp), tostring(op.amount))
-		end
-	end)
+			return _refused(op, "item not sacrificed")
+		end)
+		:next(function(mastery_data)
+			if not op.reason then
+				op.after = string.format(
+					"mastery_xp=%s->%s amount=%s",
+					tostring(xp_before),
+					tostring(mastery_data.current_xp),
+					tostring(op.amount)
+				)
+			end
+		end)
 end
 
 local function _start_craft_op(name, item)
@@ -946,19 +1075,21 @@ local function _start_craft_op(name, item)
 		op.state = "failed"
 		return op
 	end
-	promise:next(function(results)
-		local new_item = results and results.items and results.items[1]
-		if op.reason then
-			op.state = "failed"
-		elseif not (op.after or new_item) then
-			op.state, op.reason = "failed", "no item in the result"
-		else
-			op.after = op.after or _item_summary(new_item)
-			op.state, op.item = "done", new_item
-		end
-	end):catch(function(error)
-		op.state, op.reason = "failed", _short_reason(error)
-	end)
+	promise
+		:next(function(results)
+			local new_item = results and results.items and results.items[1]
+			if op.reason then
+				op.state = "failed"
+			elseif not (op.after or new_item) then
+				op.state, op.reason = "failed", "no item in the result"
+			else
+				op.after = op.after or _item_summary(new_item)
+				op.state, op.item = "done", new_item
+			end
+		end)
+		:catch(function(error)
+			op.state, op.reason = "failed", _short_reason(error)
+		end)
 	return op
 end
 
@@ -970,13 +1101,14 @@ local function _start_craft()
 	local craft = { index = 1 }
 	_craft = craft
 	local gear_id = _purchase.item and _purchase.item.uuid
-	Managers.data_service.gear:fetch_inventory(Managers.player:local_player(1):character_id(), CRAFT.SLOTS,
-		CRAFT.ITEM_TYPES):next(function(items)
-		craft.item = items and gear_id and items[gear_id]
-		if not craft.item then
-			craft.op = { state = "failed", reason = "bought item not in the crafting inventory" }
-		end
-	end)
+	Managers.data_service.gear
+		:fetch_inventory(Managers.player:local_player(1):character_id(), CRAFT.SLOTS, CRAFT.ITEM_TYPES)
+		:next(function(items)
+			craft.item = items and gear_id and items[gear_id]
+			if not craft.item then
+				craft.op = { state = "failed", reason = "bought item not in the crafting inventory" }
+			end
+		end)
 end
 
 -- Runs the plan's operations on the bought item one at a time, each on the item the previous one
@@ -1015,8 +1147,11 @@ end
 -- crafting, so the mission spawns the crafted item; a failed crafting skips it. True once nothing
 -- is left to wait for.
 local function _equip_done()
-	if not (_plan.equip_bought and _purchase and _purchase.state == "bought") or (_craft and _craft.failure)
-		or (_equip and _equip.logged) then
+	if
+		not (_plan.equip_bought and _purchase and _purchase.state == "bought")
+		or (_craft and _craft.failure)
+		or (_equip and _equip.logged)
+	then
 		return true
 	elseif not _equip then
 		_start_equip()
@@ -1059,8 +1194,12 @@ local function _cheapest_blessing(Mastery, traits, points)
 				local current = highest_seen > 0 and ranks[highest_seen] or 0
 				local next_rank = ranks[math.min(highest_seen + 1, #ranks)]
 				local cost = Mastery.get_trait_cost(next_rank)
-				if cost <= points and next_rank <= unlocked_rank and current ~= next_rank
-					and not (best and best.cost <= cost) then
+				if
+					cost <= points
+					and next_rank <= unlocked_rank
+					and current ~= next_rank
+					and not (best and best.cost <= cost)
+				then
 					best = { trait_name = trait.trait_name, rarity = next_rank, index = index, cost = cost }
 				end
 			end
@@ -1090,57 +1229,72 @@ local function _start_blessing()
 		blessing.state, blessing.reason = "failed", reason
 	end
 
-	mastery_service:get_all_masteries_by_archetype(archetype_name):next(function(masteries_data)
-		return mastery_service:check_and_claim_all_masteries_levels(masteries_data)
-	end):next(function()
-		return mastery_service:get_all_masteries_by_archetype(archetype_name)
-	end):next(function(masteries_data)
-		local patterns = {}
-		for pattern in pairs(masteries_data or {}) do
-			patterns[#patterns + 1] = pattern
-		end
-		table.sort(patterns)
-		local first_with_points, points, pattern, trait
-		for _, candidate in ipairs(patterns) do
-			local mastery_data = masteries_data[candidate]
-			local available = Mastery.is_mastery_unlocked(mastery_data)
-				and Mastery.get_available_points(mastery_data, mastery_data.traits) or 0
-			if available > 0 then
-				first_with_points = first_with_points or string.format("pattern=%s points=%d", candidate, available)
-				trait = _cheapest_blessing(Mastery, mastery_data.traits or {}, available)
-				if trait then
-					pattern, points = candidate, available
-					break
+	mastery_service
+		:get_all_masteries_by_archetype(archetype_name)
+		:next(function(masteries_data)
+			return mastery_service:check_and_claim_all_masteries_levels(masteries_data)
+		end)
+		:next(function()
+			return mastery_service:get_all_masteries_by_archetype(archetype_name)
+		end)
+		:next(function(masteries_data)
+			local patterns = {}
+			for pattern in pairs(masteries_data or {}) do
+				patterns[#patterns + 1] = pattern
+			end
+			table.sort(patterns)
+			local first_with_points, points, pattern, trait
+			for _, candidate in ipairs(patterns) do
+				local mastery_data = masteries_data[candidate]
+				local available = Mastery.is_mastery_unlocked(mastery_data)
+						and Mastery.get_available_points(mastery_data, mastery_data.traits)
+					or 0
+				if available > 0 then
+					first_with_points = first_with_points or string.format("pattern=%s points=%d", candidate, available)
+					trait = _cheapest_blessing(Mastery, mastery_data.traits or {}, available)
+					if trait then
+						pattern, points = candidate, available
+						break
+					end
 				end
 			end
-		end
-		if not first_with_points then
-			return fail("no mastery with available points")
-		elseif not trait then
-			return fail("no blessing rank within the available points, first " .. first_with_points)
-		end
+			if not first_with_points then
+				return fail("no mastery with available points")
+			elseif not trait then
+				return fail("no blessing rank within the available points, first " .. first_with_points)
+			end
 
-		local purchase = { { trait_name = trait.trait_name, rarity = trait.rarity, index = trait.index } }
-		return mastery_service:purchase_traits(pattern, purchase):next(function(failed_traits)
-			if #failed_traits > 0 then
-				return fail(string.format("purchase of %s rank %d refused", trait.trait_name, trait.rarity))
-			end
-			return mastery_service:get_mastery_by_pattern(pattern):next(function(mastery_data)
-				local bought
-				for _, entry in ipairs(mastery_data.traits or {}) do
-					bought = bought or entry.trait_name == trait.trait_name and entry.trait_status[trait.rarity] == "seen"
+			local purchase = { { trait_name = trait.trait_name, rarity = trait.rarity, index = trait.index } }
+			return mastery_service:purchase_traits(pattern, purchase):next(function(failed_traits)
+				if #failed_traits > 0 then
+					return fail(string.format("purchase of %s rank %d refused", trait.trait_name, trait.rarity))
 				end
-				if not bought then
-					return fail(string.format("%s rank %d not unlocked after the purchase", trait.trait_name, trait.rarity))
-				end
-				blessing.state = "bought"
-				blessing.text = string.format("blessing bought pattern=%s trait=%s rank=%d points=%d->%d", pattern,
-					trait.trait_name, trait.rarity, points, Mastery.get_available_points(mastery_data, mastery_data.traits))
+				return mastery_service:get_mastery_by_pattern(pattern):next(function(mastery_data)
+					local bought
+					for _, entry in ipairs(mastery_data.traits or {}) do
+						bought = bought
+							or entry.trait_name == trait.trait_name and entry.trait_status[trait.rarity] == "seen"
+					end
+					if not bought then
+						return fail(
+							string.format("%s rank %d not unlocked after the purchase", trait.trait_name, trait.rarity)
+						)
+					end
+					blessing.state = "bought"
+					blessing.text = string.format(
+						"blessing bought pattern=%s trait=%s rank=%d points=%d->%d",
+						pattern,
+						trait.trait_name,
+						trait.rarity,
+						points,
+						Mastery.get_available_points(mastery_data, mastery_data.traits)
+					)
+				end)
 			end)
 		end)
-	end):catch(function(error)
-		fail(_short_reason(error))
-	end)
+		:catch(function(error)
+			fail(_short_reason(error))
+		end)
 end
 
 -- Echoes the blessing purchase once it resolved; it starts after the purchase, crafting and
@@ -1176,8 +1330,14 @@ local function _report_mission_loadout()
 
 	local profile = Managers.player:local_player(1):profile()
 	local item = profile.loadout and profile.loadout[_equip.slot]
-	_log(string.format("mission loadout %s=%s%s", _equip.slot, tostring(item and item.name or "none"),
-		item and item.gear_id == _equip.gear_id and "" or " mismatch"))
+	_log(
+		string.format(
+			"mission loadout %s=%s%s",
+			_equip.slot,
+			tostring(item and item.name or "none"),
+			item and item.gear_id == _equip.gear_id and "" or " mismatch"
+		)
+	)
 end
 
 local function _count_keys(map)
@@ -1201,8 +1361,11 @@ end
 -- (talent_builder_view.lua:113-124: profile.selected_nodes by layout node; filled from the
 -- character's vocation.talents, profile_utils.lua:36-48,651-710).
 local function _profile_tiers(profile)
-	return require(TALENTS.LAYOUT_PARSER_PATH).filter_layout_talents(profile, "talent_layout_file_path",
-		profile.selected_nodes or {})
+	return require(TALENTS.LAYOUT_PARSER_PATH).filter_layout_talents(
+		profile,
+		"talent_layout_file_path",
+		profile.selected_nodes or {}
+	)
 end
 
 -- talents: the class tree's nodes of the local player's profile in the mission, as the talent
@@ -1214,9 +1377,15 @@ local function _report_mission_talents()
 
 	local profile = Managers.player:local_player(1):profile()
 	local shown = _profile_tiers(profile)
-	_log(string.format("mission talents points=%d/%s nodes=%d%s",
-		require(TALENTS.LAYOUT_PARSER_PATH).node_points_spent(_talents.layout, shown), tostring(profile.talent_points),
-		_count_keys(shown), _same_tiers(shown, _talents.tiers) and "" or " mismatch"))
+	_log(
+		string.format(
+			"mission talents points=%d/%s nodes=%d%s",
+			require(TALENTS.LAYOUT_PARSER_PATH).node_points_spent(_talents.layout, shown),
+			tostring(profile.talent_points),
+			_count_keys(shown),
+			_same_tiers(shown, _talents.tiers) and "" or " mismatch"
+		)
+	)
 end
 
 -- The local player's companion once per mission: CompanionSpawnerExtension.should_have_companion
@@ -1233,8 +1402,13 @@ local function _report_mission_companion()
 	local spawned = #spawner:companion_units()
 	if spawned > 0 or _clock - _mission_start_t >= MISSION.COMPANION_WAIT_S then
 		_companion_reported = true
-		_log(string.format("mission companion should_have=%s spawned=%d", tostring(spawner:should_have_companion()),
-			spawned))
+		_log(
+			string.format(
+				"mission companion should_have=%s spawned=%d",
+				tostring(spawner:should_have_companion()),
+				spawned
+			)
+		)
 	end
 end
 
@@ -1315,11 +1489,14 @@ local function _run_create()
 
 		local ownership = { state = "pending", archetype = archetype }
 		_ownership, _character_create = ownership, character_create
-		require("scripts/utilities/dlc_utils").is_archetype_available(archetype):next(function(result)
-			ownership.state = result.available and "owned" or "not_owned"
-		end):catch(function(rejection)
-			ownership.state, ownership.reason = "failed", _short_reason(rejection.error)
-		end)
+		require("scripts/utilities/dlc_utils")
+			.is_archetype_available(archetype)
+			:next(function(result)
+				ownership.state = result.available and "owned" or "not_owned"
+			end)
+			:catch(function(rejection)
+				ownership.state, ownership.reason = "failed", _short_reason(rejection.error)
+			end)
 		_next_create_step("ownership")
 	elseif _create_step == "ownership" then
 		if _ownership.state == "pending" then
@@ -1337,7 +1514,8 @@ local function _run_create()
 		_next_create_step("appearance")
 		Managers.event:trigger("event_create_new_character_continue")
 	elseif _create_step == "appearance" then
-		local view = _view_active("character_appearance_view") and Managers.ui:view_instance("character_appearance_view")
+		local view = _view_active("character_appearance_view")
+			and Managers.ui:view_instance("character_appearance_view")
 		if not (view and view._pages and not view._character_create_promise) then
 			_create_step_waiting("appearance not ready")
 			return
@@ -1466,8 +1644,12 @@ local function _drive_menus()
 		end
 
 		-- SoloPlay's StateMainMenu hook boots the mode's session once the menu continues (SoloPlay.lua:359-393).
-		_log(string.format("starting the SoloPlay %s from the main menu", _plan.soloplay_mode == "expedition" and "expedition"
-			or "mission"))
+		_log(
+			string.format(
+				"starting the SoloPlay %s from the main menu",
+				_plan.soloplay_mode == "expedition" and "expedition" or "mission"
+			)
+		)
 		solo_play.start_game(_plan.soloplay_mode)
 	end
 end
@@ -1609,8 +1791,13 @@ local function _log_mission_materials()
 	local function total(sizes)
 		return sizes and (sizes.small or 0) + (sizes.large or 0) or 0
 	end
-	_log(string.format("mission materials plasteel=%d diamantine=%d", total(collected.plasteel),
-		total(collected.diamantine)))
+	_log(
+		string.format(
+			"mission materials plasteel=%d diamantine=%d",
+			total(collected.plasteel),
+			total(collected.diamantine)
+		)
+	)
 end
 
 -- mission_end=run_through work beside the path: objective interactions, objective zones, material
@@ -1634,10 +1821,20 @@ do
 	-- instead (decode_start). Left out: moveable_platform, which needs the pressed button's actor
 	-- node (moveable_platform_interaction.lua:42-52), scanning, which only the auspex does, and every
 	-- pickup, vendor, rescue, side mission and penance collectible interaction.
-	local OBJECTIVE_INTERACTIONS = { default = true, door_control_panel = true, setup_decoding = true,
-		decoding = true, servo_skull = true, servo_skull_activator = true, setup_breach_charge = true,
-		luggable = true, luggable_socket = true, objective_pickup = true, objective_pickup_hold = true,
-		objective_pickup_hidden_hold = true }
+	local OBJECTIVE_INTERACTIONS = {
+		default = true,
+		door_control_panel = true,
+		setup_decoding = true,
+		decoding = true,
+		servo_skull = true,
+		servo_skull_activator = true,
+		setup_breach_charge = true,
+		luggable = true,
+		luggable_socket = true,
+		objective_pickup = true,
+		objective_pickup_hold = true,
+		objective_pickup_hidden_hold = true,
+	}
 	-- Used wherever they are: the servo skull flies its spline away from the zone
 	-- (mission_objective_zone_synchronizer_extension.lua:115-160), a carried luggable's socket
 	-- may lie far from where it was picked up, and the decoder that stalls is any placed device of
@@ -1649,8 +1846,12 @@ do
 	local ANYWHERE = { servo_skull = true, luggable_socket = true, decoding = true }
 	-- Material pickups by pickup name (settings/pickup/pickups/consumable/{small,large}_{metal,platinum}_pickup.lua:
 	-- their on_pickup_func registers plasteel or diamantine).
-	local MATERIAL_PICKUPS = { small_metal = "plasteel", large_metal = "plasteel", small_platinum = "diamantine",
-		large_platinum = "diamantine" }
+	local MATERIAL_PICKUPS = {
+		small_metal = "plasteel",
+		large_metal = "plasteel",
+		small_platinum = "diamantine",
+		large_platinum = "diamantine",
+	}
 	local MATERIAL_ORDER = { "plasteel", "diamantine" }
 	local Component, NavQueries, Pickups, MinigameSettings, HackDurations, Breed
 	-- flow and autopilot: objective names in the order they ended; materials: pickups by
@@ -1664,8 +1865,14 @@ do
 	local state
 
 	local function reset()
-		state = { flow = {}, autopilot = {}, materials = {}, used = {}, side = {},
-			kills = { melee = 0, ranged = 0, bosses = {}, missed = 0 } }
+		state = {
+			flow = {},
+			autopilot = {},
+			materials = {},
+			used = {},
+			side = {},
+			kills = { melee = 0, ranged = 0, bosses = {}, missed = 0 },
+		}
 	end
 	reset()
 
@@ -1680,8 +1887,10 @@ do
 		local pickup_system = Managers.state.extension:system("pickup_system")
 		local units = {}
 		for _, unit in ipairs(pickup_system._spawned_pickups) do
-			if MATERIAL_PICKUPS[Unit.get_data(unit, "pickup_type")]
-				and Vector3.distance_squared(Unit.world_position(unit, 1), position) <= MATERIAL_RADIUS_SQ then
+			if
+				MATERIAL_PICKUPS[Unit.get_data(unit, "pickup_type")]
+				and Vector3.distance_squared(Unit.world_position(unit, 1), position) <= MATERIAL_RADIUS_SQ
+			then
 				units[#units + 1] = unit
 			end
 		end
@@ -1714,8 +1923,13 @@ do
 		local units = {}
 		for _, unit in ipairs(pickup_system._spawned_pickups) do
 			local pickup_data = Pickups.by_name[Unit.get_data(unit, "pickup_type")]
-			if pickup_data and pickup_data.group == "side_mission_collect" and objective_system:is_current_active_objective(
-				ScriptUnit.extension(unit, "mission_objective_target_system"):objective_name()) then
+			if
+				pickup_data
+				and pickup_data.group == "side_mission_collect"
+				and objective_system:is_current_active_objective(
+					ScriptUnit.extension(unit, "mission_objective_target_system"):objective_name()
+				)
+			then
 				units[#units + 1] = unit
 			end
 		end
@@ -1745,7 +1959,10 @@ do
 		for _, unit in ipairs(side and side:relation_units("enemy") or {}) do
 			local unit_data_extension = HEALTH_ALIVE[unit] and ScriptUnit.has_extension(unit, "unit_data_system")
 			local breed = unit_data_extension and unit_data_extension:breed()
-			if Breed.is_minion(breed) and Vector3.distance_squared(Unit.world_position(unit, 1), position) <= KILL_RADIUS_SQ then
+			if
+				Breed.is_minion(breed)
+				and Vector3.distance_squared(Unit.world_position(unit, 1), position) <= KILL_RADIUS_SQ
+			then
 				targets[#targets + 1] = { unit = unit, breed = breed }
 			end
 		end
@@ -1754,9 +1971,18 @@ do
 		for _, target in ipairs(targets) do
 			local attack_type = KILL_ATTACK_TYPES[(kills.melee + kills.ranged) % 2 + 1]
 			-- The attack result (attack.lua:446): attack_results.died for a kill (attack_settings.lua:5).
-			local _, result = Attack.execute(target.unit, DamageProfileTemplates.default, "instakill", true,
-				"hit_world_position", Unit.world_position(target.unit, 1), "attacking_unit", player_unit,
-				"attack_type", attack_type)
+			local _, result = Attack.execute(
+				target.unit,
+				DamageProfileTemplates.default,
+				"instakill",
+				true,
+				"hit_world_position",
+				Unit.world_position(target.unit, 1),
+				"attacking_unit",
+				player_unit,
+				"attack_type",
+				attack_type
+			)
 			if result == "died" then
 				kills[attack_type] = kills[attack_type] + 1
 				if target.breed.is_boss then
@@ -1835,8 +2061,13 @@ do
 		local minigame = minigame_extension:minigame()
 		minigame:automatic_minigame_set_up(duration)
 		minigame:start(Managers.player:local_player(1), true)
-		state.decode = { unit = pending.unit, minigame = minigame, minigame_type = minigame_type,
-			objective = pending.objective, done_t = _clock + duration }
+		state.decode = {
+			unit = pending.unit,
+			minigame = minigame,
+			minigame_type = minigame_type,
+			objective = pending.objective,
+			done_t = _clock + duration,
+		}
 		_log(string.format("decoding %s for %s (%d s)", minigame_type, pending.objective, duration))
 	end
 
@@ -1928,10 +2159,17 @@ do
 		local interactees = Managers.state.extension:system("interactee_system"):unit_to_extension_map()
 		for unit, extension in pairs(interactees) do
 			local interaction_type = extension:interaction_type()
-			if OBJECTIVE_INTERACTIONS[interaction_type] and state.used[unit] ~= interaction_type
-				and (ANYWHERE[interaction_type]
-					or Vector3.distance_squared(Unit.world_position(unit, 1), position) <= INTERACT_RADIUS_SQ)
-				and interactor_extension:can_interact(unit, interaction_type) then
+			-- StyLua keeps the parenthesised reach check on one line past 120 columns.
+			-- stylua: ignore
+			if
+				OBJECTIVE_INTERACTIONS[interaction_type]
+				and state.used[unit] ~= interaction_type
+				and (
+					ANYWHERE[interaction_type]
+					or Vector3.distance_squared(Unit.world_position(unit, 1), position) <= INTERACT_RADIUS_SQ
+				)
+				and interactor_extension:can_interact(unit, interaction_type)
+			then
 				consider(unit, extension, records[1])
 			end
 		end
@@ -1988,8 +2226,14 @@ do
 				decode_start(player_unit, pending)
 			elseif pending.extension then
 				local used = interact(player_unit, pending.unit, pending.extension)
-				_log(string.format("%s %s for %s", used and "used" or "could not use", pending.interaction_type,
-					pending.objective))
+				_log(
+					string.format(
+						"%s %s for %s",
+						used and "used" or "could not use",
+						pending.interaction_type,
+						pending.objective
+					)
+				)
 			end
 			return true
 		end
@@ -2042,10 +2286,17 @@ do
 		local objective_name = target.record.objective:name()
 		local interaction_type = target.extension and target.extension:interaction_type()
 		state.used[target.unit] = interaction_type or true
-		state.pending = { unit = target.unit, extension = target.extension, interaction_type = interaction_type,
-			objective = objective_name, t = _clock }
-		_log(interaction_type and string.format("going to %s for %s", interaction_type, objective_name)
-			or "visiting an objective unit of " .. objective_name)
+		state.pending = {
+			unit = target.unit,
+			extension = target.extension,
+			interaction_type = interaction_type,
+			objective = objective_name,
+			t = _clock,
+		}
+		_log(
+			interaction_type and string.format("going to %s for %s", interaction_type, objective_name)
+				or "visiting an objective unit of " .. objective_name
+		)
 		teleport_to(target.unit)
 		acted(records)
 		return true
@@ -2061,8 +2312,10 @@ do
 	-- side_pickups the player's kills and the side mission pickups.
 	local function summary()
 		_log("objectives ended by the level flow: " .. (#state.flow > 0 and table.concat(state.flow, ", ") or "none"))
-		_log("objectives ended by the autopilot: "
-			.. (#state.autopilot > 0 and table.concat(state.autopilot, ", ") or "none"))
+		_log(
+			"objectives ended by the autopilot: "
+				.. (#state.autopilot > 0 and table.concat(state.autopilot, ", ") or "none")
+		)
 		local parts = {}
 		for _, material in ipairs(MATERIAL_ORDER) do
 			local small, large = state.materials[material .. " small"] or 0, state.materials[material .. " large"] or 0
@@ -2071,8 +2324,15 @@ do
 		_log("materials collected " .. table.concat(parts, " "))
 		if _plan.kill_enemies then
 			local kills = state.kills
-			_log(string.format("enemies killed by the player melee=%d ranged=%d bosses=%s; attacks without a kill=%d",
-				kills.melee, kills.ranged, #kills.bosses > 0 and table.concat(kills.bosses, ",") or "none", kills.missed))
+			_log(
+				string.format(
+					"enemies killed by the player melee=%d ranged=%d bosses=%s; attacks without a kill=%d",
+					kills.melee,
+					kills.ranged,
+					#kills.bosses > 0 and table.concat(kills.bosses, ",") or "none",
+					kills.missed
+				)
+			)
 		end
 		if _plan.side_pickups then
 			local side = {}
@@ -2117,12 +2377,20 @@ local function _free_disabled_players()
 				end
 
 				local disabling_unit = unit_data_extension:read_component("disabled_character_state").disabling_unit
-				local minion_data = disabling_unit and disabling_unit ~= unit and HEALTH_ALIVE[disabling_unit]
+				local minion_data = disabling_unit
+					and disabling_unit ~= unit
+					and HEALTH_ALIVE[disabling_unit]
 					and ScriptUnit.has_extension(disabling_unit, "unit_data_system")
 				if minion_data and minion_data:breed() then
 					_log("killing the enemy holding the " .. who)
-					Attack.execute(disabling_unit, DamageProfileTemplates.default, "instakill", true,
-						"hit_world_position", Unit.world_position(disabling_unit, 1))
+					Attack.execute(
+						disabling_unit,
+						DamageProfileTemplates.default,
+						"instakill",
+						true,
+						"hit_world_position",
+						Unit.world_position(disabling_unit, 1)
+					)
 				end
 				if not record.forced and PlayerUnitStatus.requires_allied_interaction_help(character_state) then
 					record.forced = true
@@ -2166,7 +2434,10 @@ local function _advance_path(dt)
 	local player_unit = _local_player_unit()
 	if position and player_unit then
 		local feet_z = Unit.world_position(player_unit, 1).z
-		if position.z - feet_z > MISSION.RUN_THROUGH_STEP_BELOW or feet_z - position.z > MISSION.RUN_THROUGH_STEP_ABOVE then
+		if
+			position.z - feet_z > MISSION.RUN_THROUGH_STEP_BELOW
+			or feet_z - position.z > MISSION.RUN_THROUGH_STEP_ABOVE
+		then
 			position.z = position.z + MISSION.RUN_THROUGH_LIFT
 		else
 			position.z = feet_z
@@ -2190,7 +2461,10 @@ local function _teleport_blocked_bots()
 			-- longer hold a Vector3 at mod update time.
 			local position = Unit.world_position(player.player_unit, 1)
 			local stuck = _bots_stuck[player]
-			if not stuck or Vector3.distance_squared(stuck.position:unbox(), position) >= MISSION.BOT_BLOCKED_DISTANCE_SQ then
+			if
+				not stuck
+				or Vector3.distance_squared(stuck.position:unbox(), position) >= MISSION.BOT_BLOCKED_DISTANCE_SQ
+			then
 				_bots_stuck[player] = { position = Vector3Box(position), t = _clock }
 			elseif _clock - stuck.t > MISSION.BOT_BLOCKED_S then
 				stuck.t = _clock
@@ -2217,8 +2491,13 @@ local function _run_through(dt)
 		if not _flow_end_logged then
 			_flow_end_logged = true
 			local outcome = game_mode:end_conditions_met_outcome()
-			_log(string.format("mission ended by %s (%s)", _completion_requested and "the forced completion"
-				or "the level flow", tostring(outcome)))
+			_log(
+				string.format(
+					"mission ended by %s (%s)",
+					_completion_requested and "the forced completion" or "the level flow",
+					tostring(outcome)
+				)
+			)
 			_log_mission_materials()
 			_run_extras.summary()
 			if outcome == "lost" then
@@ -2299,8 +2578,14 @@ end
 -- (:146-148), with the gameplay dt that update uses (:89-91).
 local function _hook_gameplay_run(GameplayStateRun)
 	mod:hook_safe(GameplayStateRun, "update", function(self)
-		if _plan and not _finished and _mission_start_t and not _mission_ended and not _hub_phase
-			and self._gameplay_timer_registered then
+		if
+			_plan
+			and not _finished
+			and _mission_start_t
+			and not _mission_ended
+			and not _hub_phase
+			and self._gameplay_timer_registered
+		then
 			_run_mission(Managers.time:delta_time("gameplay"))
 		end
 	end)
@@ -2320,8 +2605,11 @@ local function _start_mission_from_hub()
 		-- and the terminal's activates the account's Havoc order (havoc_play_view.lua:495-523); only
 		-- FullSoloOffline hosts the mission locally.
 		if not rawget(_G, "FULLSOLO_OFFLINE") then
-			_quit(havoc and "failed: havoc_mission needs FullSoloOffline (online the terminal activates the account's order)"
-				or "failed: board_mission needs FullSoloOffline (online the board matchmakes)")
+			_quit(
+				havoc
+						and "failed: havoc_mission needs FullSoloOffline (online the terminal activates the account's order)"
+					or "failed: board_mission needs FullSoloOffline (online the board matchmakes)"
+			)
 			return
 		end
 		if havoc then
@@ -2336,9 +2624,20 @@ local function _start_mission_from_hub()
 		-- Opened as the hub's board or terminal interaction opens it (view_interaction.lua:133-153).
 		_hub_phase, _board.step, _board.t = "board", "open", _clock
 		_log(havoc and "opening the havoc terminal" or "opening the mission board")
-		if not Managers.ui:open_view(havoc and _board.havoc_view or _board.view, nil, nil, nil, nil, { hub_interaction = true }) then
-			_quit(havoc and "failed: havoc_mission: the havoc terminal did not open"
-				or "failed: board_mission: the mission board did not open")
+		if
+			not Managers.ui:open_view(
+				havoc and _board.havoc_view or _board.view,
+				nil,
+				nil,
+				nil,
+				nil,
+				{ hub_interaction = true }
+			)
+		then
+			_quit(
+				havoc and "failed: havoc_mission: the havoc terminal did not open"
+					or "failed: board_mission: the mission board did not open"
+			)
 		end
 		return
 	end
@@ -2352,7 +2651,12 @@ local function _start_mission_from_hub()
 	end
 
 	_hub_phase = nil
-	_log(string.format("starting the SoloPlay %s from the hub", _plan.soloplay_mode == "expedition" and "expedition" or "mission"))
+	_log(
+		string.format(
+			"starting the SoloPlay %s from the hub",
+			_plan.soloplay_mode == "expedition" and "expedition" or "mission"
+		)
+	)
 	solo_play.start_game(_plan.soloplay_mode)
 end
 
@@ -2395,9 +2699,18 @@ local function _log_contract(contract)
 	_log(string.format("contract tasks=%d fulfilled=%d/%d", #tasks, fulfilled, #tasks))
 	for i, task in ipairs(tasks) do
 		local criteria, reward = task.criteria or {}, task.reward or {}
-		_log(string.format("contract task %d: type=%s count=%s value=%s reward=%s %s%s", i, tostring(criteria.taskType),
-			tostring(criteria.count), tostring(criteria.value), tostring(reward.amount), tostring(reward.type),
-			task.fulfilled and " fulfilled" or ""))
+		_log(
+			string.format(
+				"contract task %d: type=%s count=%s value=%s reward=%s %s%s",
+				i,
+				tostring(criteria.taskType),
+				tostring(criteria.count),
+				tostring(criteria.value),
+				tostring(reward.amount),
+				tostring(reward.type),
+				task.fulfilled and " fulfilled" or ""
+			)
+		)
 	end
 end
 
@@ -2423,25 +2736,30 @@ local function _start_contract_reroll()
 	end
 
 	local cost = _contract.data.rerollCost
-	Managers.data_service.store:combined_wallets():next(function(wallets)
-		local wallet = wallets:by_type(cost.type)
-		local balance = wallet and wallet.balance.amount or 0
-		if cost.amount > balance then
-			reroll.state, reroll.reason = "failed", string.format("%s %d below the cost %d", cost.type, balance, cost.amount)
-			return
-		end
-		local character_id = Managers.player:local_player(1):character_id()
-		return Managers.data_service.contracts:reroll_task(character_id, task.id, wallet.lastTransactionId, cost)
-			:next(function(refreshed)
-				if refreshed then
-					reroll.state, reroll.data = "ok", refreshed
-				else
-					reroll.state, reroll.reason = "failed", "no contract in the result"
-				end
-			end)
-	end):catch(function(error)
-		reroll.state, reroll.reason = "failed", _short_reason(error)
-	end)
+	Managers.data_service.store
+		:combined_wallets()
+		:next(function(wallets)
+			local wallet = wallets:by_type(cost.type)
+			local balance = wallet and wallet.balance.amount or 0
+			if cost.amount > balance then
+				reroll.state, reroll.reason =
+					"failed", string.format("%s %d below the cost %d", cost.type, balance, cost.amount)
+				return
+			end
+			local character_id = Managers.player:local_player(1):character_id()
+			return Managers.data_service.contracts
+				:reroll_task(character_id, task.id, wallet.lastTransactionId, cost)
+				:next(function(refreshed)
+					if refreshed then
+						reroll.state, reroll.data = "ok", refreshed
+					else
+						reroll.state, reroll.reason = "failed", "no contract in the result"
+					end
+				end)
+		end)
+		:catch(function(error)
+			reroll.state, reroll.reason = "failed", _short_reason(error)
+		end)
 end
 
 -- contracts: opens Melk's facility as its hub interaction does and presses its contracts option as
@@ -2473,7 +2791,9 @@ local function _run_contracts()
 			button.content.hotspot.pressed_callback()
 			contract.step, contract.t = "fetch", _clock
 		elseif _clock - contract.t >= CONTRACTS.WAIT_S then
-			_contract_failed(string.format("contract failed (%s not active after %d s)", CONTRACTS.VIEW, CONTRACTS.WAIT_S))
+			_contract_failed(
+				string.format("contract failed (%s not active after %d s)", CONTRACTS.VIEW, CONTRACTS.WAIT_S)
+			)
 		end
 	elseif contract.step == "fetch" then
 		local tab = ui_manager:view_instance(CONTRACTS.TAB_VIEW)
@@ -2567,7 +2887,9 @@ do
 		local player = Managers.player:local_player(1)
 		local connection = Managers.connection
 		if connection:is_host() then
-			Managers.profile_synchronization:synchronizer_host():profile_changed(player:peer_id(), player:local_player_id())
+			Managers.profile_synchronization
+				:synchronizer_host()
+				:profile_changed(player:peer_id(), player:local_player_id())
 		elseif connection:is_client() then
 			connection:send_rpc_server("rpc_notify_profile_changed", player:local_player_id())
 		end
@@ -2600,9 +2922,15 @@ do
 		local chosen, index
 		for i, offer in ipairs(offers) do
 			local price = offer.price.amount
-			if offer.sku.category == "item_instance" and offer.state == "active" and price.type == "credits"
-				and price.amount <= balance and not tab:is_item_owned(offer.description.gearId)
-				and (not chosen or price.amount < chosen.price.amount.amount) and fits(offer) then
+			if
+				offer.sku.category == "item_instance"
+				and offer.state == "active"
+				and price.type == "credits"
+				and price.amount <= balance
+				and not tab:is_item_owned(offer.description.gearId)
+				and (not chosen or price.amount < chosen.price.amount.amount)
+				and fits(offer)
+			then
 				chosen, index = offer, i
 			end
 		end
@@ -2628,36 +2956,48 @@ do
 
 	local function buy_character_cosmetic(tab, offers)
 		state.step, state.tab = "buying", tab
-		Managers.data_service.store:combined_wallets():next(function(wallets)
-			local balance = _wallet_amount(wallets, "credits") or 0
-			local chosen, index = cheapest(tab, offers, balance, function() return true end)
-			if not chosen then
-				failed(string.format("no affordable unowned item offer of %d (credits=%d)", #offers, balance))
-				return
-			end
-			state.text = string.format("offer %d of %d price=%d credits=%d master=%s", index, #offers,
-				chosen.price.amount.amount, balance, tostring(chosen.description.id))
-			tab:_purchase_item(chosen)
-			return tab._purchase_promise:next(function(result)
-				local item = result.items[1]
-				local slot = item and item.slots and item.slots[1]
-				_log(string.format("bought cosmetic %s; items=%d", state.text, #result.items))
-				if not slot then
-					failed("bought cosmetic has no slot")
+		Managers.data_service.store
+			:combined_wallets()
+			:next(function(wallets)
+				local balance = _wallet_amount(wallets, "credits") or 0
+				local chosen, index = cheapest(tab, offers, balance, function()
+					return true
+				end)
+				if not chosen then
+					failed(string.format("no affordable unowned item offer of %d (credits=%d)", #offers, balance))
 					return
 				end
-				state.slot, state.master_id, state.step = slot, item.masterDataInstance.id, "equipping"
-				local character_id = Managers.player:local_player(1):character_id()
-				return Managers.data_service.profiles:equip_items_in_slots(character_id, { [slot] = item.uuid }, {})
-					:next(function()
-						profile_changed()
-						_log(string.format("equipped cosmetic master=%s in %s", tostring(state.master_id), slot))
-						state.step, state.t = "weapon_back", _clock
-					end)
+				state.text = string.format(
+					"offer %d of %d price=%d credits=%d master=%s",
+					index,
+					#offers,
+					chosen.price.amount.amount,
+					balance,
+					tostring(chosen.description.id)
+				)
+				tab:_purchase_item(chosen)
+				return tab._purchase_promise:next(function(result)
+					local item = result.items[1]
+					local slot = item and item.slots and item.slots[1]
+					_log(string.format("bought cosmetic %s; items=%d", state.text, #result.items))
+					if not slot then
+						failed("bought cosmetic has no slot")
+						return
+					end
+					state.slot, state.master_id, state.step = slot, item.masterDataInstance.id, "equipping"
+					local character_id = Managers.player:local_player(1):character_id()
+					return Managers.data_service.profiles
+						:equip_items_in_slots(character_id, { [slot] = item.uuid }, {})
+						:next(function()
+							profile_changed()
+							_log(string.format("equipped cosmetic master=%s in %s", tostring(state.master_id), slot))
+							state.step, state.t = "weapon_back", _clock
+						end)
+				end)
 			end)
-		end):catch(function(error)
-			failed(_short_reason(error))
-		end)
+			:catch(function(error)
+				failed(_short_reason(error))
+			end)
 	end
 
 	-- The trinket with the lowest gear id in the operative's inventory goes on the skinned weapon.
@@ -2680,8 +3020,14 @@ do
 				profile_changed()
 				local applied = result and result.item and MasterItems.get_item_instance(result.item, weapon.gear_id)
 				local _, equipped = weapon_cosmetics(Items, applied or weapon)
-				_log(string.format("applied trinket master=%s on %s (equipped trinket=%s)", tostring(trinket.name),
-					tostring(weapon.name), equipped))
+				_log(
+					string.format(
+						"applied trinket master=%s on %s (equipped trinket=%s)",
+						tostring(trinket.name),
+						tostring(weapon.name),
+						equipped
+					)
+				)
 				state.step = "close"
 			end)
 		end)
@@ -2708,36 +3054,60 @@ do
 				end
 			end
 		end
-		Managers.data_service.store:combined_wallets():next(function(wallets)
-			local balance = _wallet_amount(wallets, "credits") or 0
-			local chosen, index = cheapest(tab, offers, balance, fitting_weapon)
-			if not chosen then
-				failed(string.format("no affordable unowned weapon skin for the equipped weapons of %d (credits=%d)", #offers,
-					balance))
-				return
-			end
-			local weapon = fitting_weapon(chosen)
-			_log(string.format("buying weapon skin offer %d of %d price=%d credits=%d master=%s for %s", index, #offers,
-				chosen.price.amount.amount, balance, tostring(chosen.description.id), tostring(weapon.name)))
-			tab:_purchase_item(chosen)
-			return tab._purchase_promise:next(function(result)
-				local gear = result.items[1]
-				if not gear then
-					failed("bought weapon skin has no item")
+		Managers.data_service.store
+			:combined_wallets()
+			:next(function(wallets)
+				local balance = _wallet_amount(wallets, "credits") or 0
+				local chosen, index = cheapest(tab, offers, balance, fitting_weapon)
+				if not chosen then
+					failed(
+						string.format(
+							"no affordable unowned weapon skin for the equipped weapons of %d (credits=%d)",
+							#offers,
+							balance
+						)
+					)
 					return
 				end
-				local skin = MasterItems.get_item_instance(gear, gear.uuid)
-				return Items.equip_weapon_skin(weapon, skin):next(function(skin_result)
-					profile_changed()
-					_log(string.format("applied weapon skin master=%s on %s", tostring(gear.masterDataInstance.id),
-						tostring(weapon.name)))
-					local skinned = skin_result and skin_result.item and MasterItems.get_item_instance(skin_result.item, weapon.gear_id)
-					return apply_trinket(MasterItems, Items, skinned or weapon)
+				local weapon = fitting_weapon(chosen)
+				_log(
+					string.format(
+						"buying weapon skin offer %d of %d price=%d credits=%d master=%s for %s",
+						index,
+						#offers,
+						chosen.price.amount.amount,
+						balance,
+						tostring(chosen.description.id),
+						tostring(weapon.name)
+					)
+				)
+				tab:_purchase_item(chosen)
+				return tab._purchase_promise:next(function(result)
+					local gear = result.items[1]
+					if not gear then
+						failed("bought weapon skin has no item")
+						return
+					end
+					local skin = MasterItems.get_item_instance(gear, gear.uuid)
+					return Items.equip_weapon_skin(weapon, skin):next(function(skin_result)
+						profile_changed()
+						_log(
+							string.format(
+								"applied weapon skin master=%s on %s",
+								tostring(gear.masterDataInstance.id),
+								tostring(weapon.name)
+							)
+						)
+						local skinned = skin_result
+							and skin_result.item
+							and MasterItems.get_item_instance(skin_result.item, weapon.gear_id)
+						return apply_trinket(MasterItems, Items, skinned or weapon)
+					end)
 				end)
 			end)
-		end):catch(function(error)
-			failed(_short_reason(error))
-		end)
+			:catch(function(error)
+				failed(_short_reason(error))
+			end)
 	end
 
 	local function run()
@@ -2795,8 +3165,12 @@ do
 	-- run is true once done; failure is the hub failure, if any.
 	_cosmetic = {
 		run = run,
-		done = function() return state ~= nil and state.step == "done" end,
-		failure = function() return state and state.failure end,
+		done = function()
+			return state ~= nil and state.step == "done"
+		end,
+		failure = function()
+			return state and state.failure
+		end,
 		log_weapons = log_weapons,
 	}
 end
@@ -2823,10 +3197,20 @@ local function _talent_builder(player, layout, tiers)
 		end
 	end
 	local function skip() end
-	return setmetatable({ _active_layout = layout, _node_widget_tiers = tiers, _incompatible_talents = incompatible,
-		_player_mode = true, _preview_player = player, _is_own_player = true, _node_widgets = widgets,
-		_widgets_by_name = widgets_by_name, _setup_tooltip_info = skip, _increase_render_priority_of_node = skip,
-		_play_sound = skip, _update_base_talent_loadout_presentation = skip }, require(TALENTS.BUILDER_VIEW_PATH))
+	return setmetatable({
+		_active_layout = layout,
+		_node_widget_tiers = tiers,
+		_incompatible_talents = incompatible,
+		_player_mode = true,
+		_preview_player = player,
+		_is_own_player = true,
+		_node_widgets = widgets,
+		_widgets_by_name = widgets_by_name,
+		_setup_tooltip_info = skip,
+		_increase_render_priority_of_node = skip,
+		_play_sound = skip,
+		_update_base_talent_loadout_presentation = skip,
+	}, require(TALENTS.BUILDER_VIEW_PATH))
 end
 
 -- The first node in layout order that a left press takes: never a start node
@@ -2878,13 +3262,15 @@ local function _start_talents()
 	local preset_id = ProfileUtils.get_active_profile_preset_id()
 	local preset = preset_id and ProfileUtils.get_profile_preset(preset_id)
 	local tiers = preset
-		and TalentLayoutParser.filter_layout_talents(profile, "talent_layout_file_path", preset.talents or {})
+			and TalentLayoutParser.filter_layout_talents(profile, "talent_layout_file_path", preset.talents or {})
 		or _profile_tiers(profile)
 	TalentLayoutParser.validate_talent_layouts(tiers, { layout }, true)
 	local view = _talent_builder(player, layout, tiers)
 	local max_points = view:_max_layout_points()
 	talents.layout, talents.tiers, talents.max_points = layout, tiers, max_points
-	_log(string.format("talents before points=%d/%d nodes=%d", view:_node_points_spent(), max_points, _count_keys(tiers)))
+	_log(
+		string.format("talents before points=%d/%d nodes=%d", view:_node_points_spent(), max_points, _count_keys(tiers))
+	)
 
 	local added = 0
 	while view:_points_available() > 0 do
@@ -2902,8 +3288,10 @@ local function _start_talents()
 	talents.added = added
 	if added == 0 then
 		local left = view:_points_available()
-		return _talents_failed(left > 0 and string.format("no node allowed with %d points left", left)
-			or string.format("no points left, spent %d of %d", view:_node_points_spent(), max_points))
+		return _talents_failed(
+			left > 0 and string.format("no node allowed with %d points left", left)
+				or string.format("no points left, spent %d of %d", view:_node_points_spent(), max_points)
+		)
 	elseif not TalentLayoutParser.is_talent_selection_valid(profile, "talent_layout_file_path", tiers) then
 		return _talents_failed("view refused the selection")
 	end
@@ -2912,21 +3300,33 @@ local function _start_talents()
 	local specialization_path = preset and archetype.specialization_talent_layout_file_path
 	if specialization_path then
 		local specialization_layout = require(specialization_path)
-		local specialization_tiers = TalentLayoutParser.filter_layout_talents(profile,
-			"specialization_talent_layout_file_path", preset.talents or {})
+		local specialization_tiers = TalentLayoutParser.filter_layout_talents(
+			profile,
+			"specialization_talent_layout_file_path",
+			preset.talents or {}
+		)
 		TalentLayoutParser.validate_talent_layouts(specialization_tiers, { specialization_layout }, true)
 		specialization = { layout = specialization_layout, node_tiers = specialization_tiers }
 	end
-	Managers.data_service.talents:set_talents_v2(player, { layout = layout, node_tiers = tiers }, specialization)
+	Managers.data_service.talents
+		:set_talents_v2(player, { layout = layout, node_tiers = tiers }, specialization)
 		:next(function()
 			if preset then
-				local all = TalentLayoutParser.filter_layout_talents(profile, "specialization_talent_layout_file_path",
-					preset.talents or {})
+				local all = TalentLayoutParser.filter_layout_talents(
+					profile,
+					"specialization_talent_layout_file_path",
+					preset.talents or {}
+				)
 				TalentLayoutParser.filter_layout_talents(profile, "talent_layout_file_path", tiers, all)
-				ProfileUtils.save_talent_nodes_for_profile_preset(preset_id, all, TalentLayoutParser.talents_version(profile))
+				ProfileUtils.save_talent_nodes_for_profile_preset(
+					preset_id,
+					all,
+					TalentLayoutParser.talents_version(profile)
+				)
 			end
 			talents.step, talents.t = "sync", _clock
-		end):catch(function(error)
+		end)
+		:catch(function(error)
 			_talents_failed("save failed (" .. _short_reason(error) .. ")")
 		end)
 end
@@ -2945,11 +3345,25 @@ local function _run_talents()
 		local points = require(TALENTS.LAYOUT_PARSER_PATH).node_points_spent(talents.layout, talents.tiers)
 		if _same_tiers(shown, talents.tiers) then
 			talents.step, talents.saved = "done", true
-			_log(string.format("talents saved points=%d/%d nodes=%d added=%d", points, talents.max_points,
-				_count_keys(talents.tiers), talents.added))
+			_log(
+				string.format(
+					"talents saved points=%d/%d nodes=%d added=%d",
+					points,
+					talents.max_points,
+					_count_keys(talents.tiers),
+					talents.added
+				)
+			)
 		elseif _clock - talents.t >= TALENTS.SYNC_WAIT_S then
-			_talents_failed(string.format("profile shows nodes=%d after %d s, saved nodes=%d points=%d",
-				_count_keys(shown), TALENTS.SYNC_WAIT_S, _count_keys(talents.tiers), points))
+			_talents_failed(
+				string.format(
+					"profile shows nodes=%d after %d s, saved nodes=%d points=%d",
+					_count_keys(shown),
+					TALENTS.SYNC_WAIT_S,
+					_count_keys(talents.tiers),
+					points
+				)
+			)
 		end
 	end
 	return talents.step == "done"
@@ -3013,8 +3427,13 @@ do
 		if next_index > #tiers then
 			return claimable, string.format("xp=%d, all %d tiers claimed", state.xpTracked or 0, #tiers)
 		end
-		return claimable, string.format("xp=%d, tier %d needs %d", state.xpTracked or 0, next_index - 1,
-			math.max(POINTS_PER_TIER * next_index, tiers[next_index].xpLimit))
+		return claimable,
+			string.format(
+				"xp=%d, tier %d needs %d",
+				state.xpTracked or 0,
+				next_index - 1,
+				math.max(POINTS_PER_TIER * next_index, tiers[next_index].xpLimit)
+			)
 	end
 
 	-- Claims the next penance bundle, then the next track tier, one at a time as the view's claims
@@ -3027,24 +3446,28 @@ do
 			-- as an issue (penance_overview_view.lua:3375-3389). Item rewards the master items know
 			-- become gear as the view adds them (:3417-3450, _static_add_new_item :3526-3536, the same
 			-- steps as Items.register_reward items.lua:1975-1998).
-			Managers.backend.interfaces.player_rewards:claim_bundle_reward(bundle.id):next(function(data)
-				local rewards = data and data.body and data.body.rewards
-				if not rewards then
-					return failed("penance " .. penance_id .. " returned no rewards")
-				end
-				local MasterItems, Items = require("scripts/backend/master_items"), require("scripts/utilities/items")
-				local items = 0
-				for _, reward in pairs(rewards) do
-					if reward.type == "item" and MasterItems.item_exists(reward.id) then
-						Items.register_reward(reward.id, reward.gearId, false)
-						items = items + 1
+			Managers.backend.interfaces.player_rewards
+				:claim_bundle_reward(bundle.id)
+				:next(function(data)
+					local rewards = data and data.body and data.body.rewards
+					if not rewards then
+						return failed("penance " .. penance_id .. " returned no rewards")
 					end
-				end
-				_log(string.format("penance claimed %s items=%d", penance_id, items))
-				claim_next()
-			end):catch(function(error)
-				failed("penance " .. penance_id .. ": " .. _short_reason(error))
-			end)
+					local MasterItems, Items =
+						require("scripts/backend/master_items"), require("scripts/utilities/items")
+					local items = 0
+					for _, reward in pairs(rewards) do
+						if reward.type == "item" and MasterItems.item_exists(reward.id) then
+							Items.register_reward(reward.id, reward.gearId, false)
+							items = items + 1
+						end
+					end
+					_log(string.format("penance claimed %s items=%d", penance_id, items))
+					claim_next()
+				end)
+				:catch(function(error)
+					failed("penance " .. penance_id .. ": " .. _short_reason(error))
+				end)
 			return
 		end
 
@@ -3053,26 +3476,34 @@ do
 			-- A tier's claim answers its rewards in body.rewards, otherwise the view takes it as
 			-- failed; the item rewards are registered as gear (penance_overview_view.lua:3559-3574,
 			-- Items.register_track_reward items.lua).
-			Managers.backend.interfaces.tracks:claim_track_tier(PENANCE_TRACK_ID, tier):next(function(data)
-				local rewards = data and data.body and data.body.rewards
-				if not rewards then
-					return failed(string.format("track tier %d returned no rewards", tier))
-				end
-				local Items = require("scripts/utilities/items")
-				local names = {}
-				for _, reward in pairs(rewards) do
-					if reward.type == "item" then
-						Items.register_track_reward(reward, true)
-						names[#names + 1] = tostring(reward.id)
+			Managers.backend.interfaces.tracks
+				:claim_track_tier(PENANCE_TRACK_ID, tier)
+				:next(function(data)
+					local rewards = data and data.body and data.body.rewards
+					if not rewards then
+						return failed(string.format("track tier %d returned no rewards", tier))
 					end
-				end
-				table.sort(names)
-				_log(string.format("penance track tier %d claimed items=%s", tier,
-					#names > 0 and table.concat(names, ",") or "none"))
-				claim_next()
-			end):catch(function(error)
-				failed(string.format("track tier %d: %s", tier, _short_reason(error)))
-			end)
+					local Items = require("scripts/utilities/items")
+					local names = {}
+					for _, reward in pairs(rewards) do
+						if reward.type == "item" then
+							Items.register_track_reward(reward, true)
+							names[#names + 1] = tostring(reward.id)
+						end
+					end
+					table.sort(names)
+					_log(
+						string.format(
+							"penance track tier %d claimed items=%s",
+							tier,
+							#names > 0 and table.concat(names, ",") or "none"
+						)
+					)
+					claim_next()
+				end)
+				:catch(function(error)
+					failed(string.format("track tier %d: %s", tier, _short_reason(error)))
+				end)
 			return
 		end
 		penances.step = "done"
@@ -3081,29 +3512,34 @@ do
 	local function start()
 		penances = { step = "fetch", bundles = {} }
 		local interfaces = Managers.backend.interfaces
-		interfaces.player_rewards:get_penance_rewards_by_source():next(function(rewards)
-			for i, reward in ipairs(rewards) do
-				penances.bundles[i] = reward.reward_bundle
-			end
-			return Managers.data_service.penance_track:get_track(PENANCE_TRACK_ID)
-		end):next(function(track)
-			penances.track = track
-			return interfaces.tracks:get_track_state(PENANCE_TRACK_ID)
-		end):next(function(track_state)
-			if not track_state then
-				return failed("no penance track state")
-			end
-			local why
-			penances.tiers, why = claimable_track_tiers(penances.track, track_state)
-			_log(string.format("penances claimable=%d track_tiers=%d", #penances.bundles, #penances.tiers))
-			if why then
-				_log("penance track no tier reachable (" .. why .. ")")
-			end
-			penances.step = "claim"
-			claim_next()
-		end):catch(function(error)
-			failed("fetch failed (" .. _short_reason(error) .. ")")
-		end)
+		interfaces.player_rewards
+			:get_penance_rewards_by_source()
+			:next(function(rewards)
+				for i, reward in ipairs(rewards) do
+					penances.bundles[i] = reward.reward_bundle
+				end
+				return Managers.data_service.penance_track:get_track(PENANCE_TRACK_ID)
+			end)
+			:next(function(track)
+				penances.track = track
+				return interfaces.tracks:get_track_state(PENANCE_TRACK_ID)
+			end)
+			:next(function(track_state)
+				if not track_state then
+					return failed("no penance track state")
+				end
+				local why
+				penances.tiers, why = claimable_track_tiers(penances.track, track_state)
+				_log(string.format("penances claimable=%d track_tiers=%d", #penances.bundles, #penances.tiers))
+				if why then
+					_log("penance track no tier reachable (" .. why .. ")")
+				end
+				penances.step = "claim"
+				claim_next()
+			end)
+			:catch(function(error)
+				failed("fetch failed (" .. _short_reason(error) .. ")")
+			end)
 	end
 
 	_run_penances = function()
@@ -3199,8 +3635,11 @@ _board.run = function()
 				and (not _plan.side_pickups or not not mission.sideMission)
 		end
 		for _, mission in pairs(view._filtered_missions or {}) do
-			if mission.category == category and not logic:is_mission_locked(mission, mission.campaign)
-				and view._widgets_by_name[mission.id] then
+			if
+				mission.category == category
+				and not logic:is_mission_locked(mission, mission.campaign)
+				and view._widgets_by_name[mission.id]
+			then
 				best = before(mission, best) and mission or best
 				marked = wanted(mission) and before(mission, marked) and mission or marked
 			end
@@ -3210,9 +3649,16 @@ _board.run = function()
 				best = marked
 			else
 				local wants = _plan.board_circumstance and _plan.side_pickups and "a circumstance and a side mission"
-					or _plan.board_circumstance and "a circumstance" or "a side mission"
-				_log(string.format("board: no unlocked %s mission with %s on the board page; taking the first %s mission",
-					category, wants, category))
+					or _plan.board_circumstance and "a circumstance"
+					or "a side mission"
+				_log(
+					string.format(
+						"board: no unlocked %s mission with %s on the board page; taking the first %s mission",
+						category,
+						wants,
+						category
+					)
+				)
 			end
 		end
 		if best then
@@ -3234,10 +3680,20 @@ _board.run = function()
 	end
 
 	local mission = _board.mission
-	_log(string.format("board mission started (map=%s category=%s challenge=%s resistance=%s circumstance=%s"
-		.. " side_mission=%s credits=%s xp=%s)", mission.map, mission.category, tostring(mission.challenge),
-		tostring(mission.resistance), tostring(mission.circumstance), tostring(mission.sideMission or "none"),
-		tostring(mission.credits), tostring(mission.xp)))
+	_log(
+		string.format(
+			"board mission started (map=%s category=%s challenge=%s resistance=%s circumstance=%s"
+				.. " side_mission=%s credits=%s xp=%s)",
+			mission.map,
+			mission.category,
+			tostring(mission.challenge),
+			tostring(mission.resistance),
+			tostring(mission.circumstance),
+			tostring(mission.sideMission or "none"),
+			tostring(mission.credits),
+			tostring(mission.xp)
+		)
+	)
 	_board.step, _board.t, _board.mission = "started", _clock, nil
 	local logic = view._mission_board_logic
 	view:_callback_start_selected_mission()
@@ -3257,13 +3713,21 @@ end
 -- shows (havoc_order.data.rank, havoc_order.charges; havoc_play_view.lua:123-142).
 _board.run_havoc = function()
 	local view = _view_active(_board.havoc_view) and Managers.ui:view_instance(_board.havoc_view)
+	-- The havoc view's engine objects; the step checks below rule out nil before any field read.
+	---@type any
 	local play = view and view._active_view_instance
+	---@type any
 	local button = play and play._widgets_by_name and play._widgets_by_name.play_button
 	if _board.step == "started" and not view then
 		_hub_phase, _board.step = nil, nil
 		return
 	elseif view and _board.step == "open" and view._current_state and view._current_state ~= "key" then
-		_quit(string.format("failed: havoc_mission: the havoc terminal has no order to play (state=%s)", view._current_state))
+		_quit(
+			string.format(
+				"failed: havoc_mission: the havoc terminal has no order to play (state=%s)",
+				view._current_state
+			)
+		)
 		return
 	elseif _clock - _board.t >= _board.step_s then
 		local info = play and play._widgets_by_name and play._widgets_by_name.play_button_disabled_info
@@ -3284,8 +3748,13 @@ _board.run_havoc = function()
 	end
 
 	local order = view.havoc_order
-	_log(string.format("havoc mission started (rank=%s charges=%s)", tostring(order and order.data and order.data.rank),
-		tostring(order and order.charges)))
+	_log(
+		string.format(
+			"havoc mission started (rank=%s charges=%s)",
+			tostring(order and order.data and order.data.rank),
+			tostring(order and order.charges)
+		)
+	)
 	_board.step, _board.t = "started", _clock
 	play:_cb_on_mission_start()
 end
@@ -3314,8 +3783,10 @@ local function _run_hub()
 			local PlayerProgressionUnlocks = require("scripts/settings/player/player_progression_unlocks")
 			_hub_views = { HUB.VENDOR_VIEW }
 			for _, view_name in ipairs(HUB.FACILITIES) do
-				local block_reason = mission_board:get_block_reason("hub_facility",
-					PlayerProgressionUnlocks[HUB.FACILITY_UNLOCKS[view_name]])
+				local block_reason = mission_board:get_block_reason(
+					"hub_facility",
+					PlayerProgressionUnlocks[HUB.FACILITY_UNLOCKS[view_name]]
+				)
 				if block_reason then
 					_log(string.format("hub facility %s blocked (%s)", view_name, block_reason))
 				else
@@ -3360,8 +3831,10 @@ local function _run_hub()
 			_hub_failure = _hub_failure or _blessing.failure
 		end
 
-		_hub_step = _plan.talents and "talents" or _plan.claim_penances and "penances"
-			or _plan.contracts and "contracts" or "next_view"
+		_hub_step = _plan.talents and "talents"
+			or _plan.claim_penances and "penances"
+			or _plan.contracts and "contracts"
+			or "next_view"
 		return
 	elseif _hub_step == "talents" then
 		if _run_talents() then
@@ -3415,7 +3888,8 @@ local function _run_hub()
 	elseif _hub_step == "shown" then
 		local view_name = _hub_views[_hub_view_index]
 		local shown_s = view_name == HUB.VENDOR_VIEW and HUB.VIEW_SHOWN_S
-			or view_name == HUB.INVENTORY_VIEW and HUB.INVENTORY_SHOWN_S or HUB.FACILITY_SHOWN_S
+			or view_name == HUB.INVENTORY_VIEW and HUB.INVENTORY_SHOWN_S
+			or HUB.FACILITY_SHOWN_S
 		if _clock - _hub_step_t >= shown_s then
 			Managers.ui:close_view(view_name) -- ui_manager.lua:643-645
 			_hub_step = "next_view"
@@ -3495,8 +3969,14 @@ local function _return_to_hub()
 		_hub_return_reached = true
 		_log("hub reached")
 		_cosmetic.log_weapons()
-		_log(string.format("mission %d of %d ended (%s)", _missions_ended, _plan.missions,
-			_mission_outcome or "outcome unknown"))
+		_log(
+			string.format(
+				"mission %d of %d ended (%s)",
+				_missions_ended,
+				_plan.missions,
+				_mission_outcome or "outcome unknown"
+			)
+		)
 		_start_state_report()
 		return
 	elseif _view_active("main_menu_view") then
@@ -3515,8 +3995,14 @@ local function _return_to_hub()
 	-- Leave only from the finished mission itself, once the end-of-round screen is done: not while
 	-- the game loads on (no game mode) or once it is on its way from the main menu to the hub.
 	local game_mode_name = _game_mode_name()
-	if _hub_return_menu_seen or game_mode_name == nil or NON_MISSION_GAME_MODES[game_mode_name] or _in_game_score
-		or _view_active("end_view") or not _menu_action_due() then
+	if
+		_hub_return_menu_seen
+		or game_mode_name == nil
+		or NON_MISSION_GAME_MODES[game_mode_name]
+		or _in_game_score
+		or _view_active("end_view")
+		or not _menu_action_due()
+	then
 		return
 	end
 
@@ -3584,8 +4070,13 @@ function mod.on_game_state_changed(status, state)
 	-- here, hub and hub_mission run the hub checks as after the Play button. With backend answers
 	-- that resolve at once StateMainMenu can leave in the update that took the upload result
 	-- (:537-580), before _run_create saw it, so the upload step is read here first.
-	if _plan and not _finished and status == "exit" and state == "StateMainMenu"
-		and (_create_step == "upload" or _create_step == "leaving") then
+	if
+		_plan
+		and not _finished
+		and status == "exit"
+		and state == "StateMainMenu"
+		and (_create_step == "upload" or _create_step == "leaving")
+	then
 		if _create_step == "upload" then
 			_run_create()
 		end
@@ -3631,8 +4122,10 @@ function mod.on_game_state_changed(status, state)
 	end
 end
 
+---@diagnostic disable-next-line: cast-local-type -- nil without a plan file; the hooks return before reading it then
 _raw_plan, _plan = _read_plan()
 if _plan then
+	---@cast _raw_plan table<string, string> _read_plan returns both tables or neither
 	local parts = {}
 	for _, key in ipairs(PLAN_KEYS) do
 		local value = _plan[key]
@@ -3651,9 +4144,12 @@ if _plan then
 	end
 	-- Only hub_mission starts missions from the hub, only after_end=hub comes back there, and
 	-- mission_end=quit quits the game inside the first mission.
-	if _plan.missions > 1 and not (_plan.stop_at == "hub_mission" and _plan.after_end == "hub"
-		and _plan.mission_end ~= "quit") then
-		_plan_refusal = "missions above 1 need stop_at=hub_mission, after_end=hub and mission_end complete or run_through"
+	if
+		_plan.missions > 1
+		and not (_plan.stop_at == "hub_mission" and _plan.after_end == "hub" and _plan.mission_end ~= "quit")
+	then
+		_plan_refusal =
+			"missions above 1 need stop_at=hub_mission, after_end=hub and mission_end complete or run_through"
 	elseif _plan.equip_bought and not _plan.buy_offer then
 		_plan_refusal = "equip_bought needs buy_offer"
 	elseif _plan.buy_kind and not _plan.buy_offer then

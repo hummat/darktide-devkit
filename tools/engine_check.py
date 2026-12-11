@@ -16,7 +16,9 @@ import sys
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-MODULE_PATH = re.compile(r'"(scripts/[A-Za-z0-9_/]*[A-Za-z0-9_])"')  # A literal ending in "/" is a prefix, not a module.
+MODULE_PATH = re.compile(
+    r'"(scripts/[A-Za-z0-9_/]*[A-Za-z0-9_])"'
+)  # A literal ending in "/" is a prefix, not a module.
 HOOK = re.compile(r'\bmod:hook(?:_safe|_origin)?\(\s*([A-Za-z_]\w*)\s*,\s*"([A-Za-z_]\w*)"')
 
 
@@ -28,13 +30,18 @@ def check(source: Path, repository: Path = REPOSITORY) -> list[str]:
     """The errors of the mods and tests in repository against the source checkout; empty when they match."""
     if not (source / "scripts").is_dir():
         return [f"no decompiled source at {source} (clone https://github.com/Aussiemon/Darktide-Source-Code)"]
-    modules = {path.relative_to(source).with_suffix("").as_posix(): path for path in (source / "scripts").rglob("*.lua")}
+    modules = {
+        path.relative_to(source).with_suffix("").as_posix(): path for path in (source / "scripts").rglob("*.lua")
+    }
     errors, hooks = [], set()
     for path in sorted((repository / "mods").rglob("*.lua")) + sorted((repository / "tests").glob("*.lua")):
         name = path.relative_to(repository).as_posix()
         text = read(path)
-        errors.extend(f"{name}: module {module} not found" for module in sorted(set(MODULE_PATH.findall(text)))
-                      if module not in modules)
+        errors.extend(
+            f"{name}: module {module} not found"
+            for module in sorted(set(MODULE_PATH.findall(text)))
+            if module not in modules
+        )
         if name.startswith("mods/"):
             hooks.update((name, owner, member) for owner, member in HOOK.findall(text))
     if not hooks:
@@ -49,8 +56,12 @@ def check(source: Path, repository: Path = REPOSITORY) -> list[str]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Check the devkit mods against the decompiled source.")
-    parser.add_argument("--source", type=Path, default=REPOSITORY.parent / "Darktide-Source-Code",
-                        help="decompiled source checkout (default: ../Darktide-Source-Code)")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=REPOSITORY.parent / "Darktide-Source-Code",
+        help="decompiled source checkout (default: ../Darktide-Source-Code)",
+    )
     source = parser.parse_args(argv).source.resolve()
     errors = check(source)
     for error in errors:

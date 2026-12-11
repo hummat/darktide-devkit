@@ -7,3 +7,10 @@ __pycache__/
 build_dump_*.json
 master_items_dump.json
 item-catalog*.json
+.venv/
+uv.lock
+.pytest_cache/
+.ruff_cache/
+/.lua/
+/.luarocks/
+/build/

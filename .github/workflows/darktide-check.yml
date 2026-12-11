@@ -1,0 +1,108 @@
+name: Darktide check
+
+# Reusable: the one CI setup of the Darktide repositories. It installs the shared toolchain (LuaJIT,
+# the game's Lua, with busted and luacheck; StyLua; lua-language-server; shellcheck and ripgrep; uv
+# with the repository's dev group when it has a pyproject.toml), checks out the decompiled Darktide
+# source the repository pins (darktide-source.json) and runs the repository's own check command.
+# Pull requests also get the Conventional Commits check. Callers grant `contents: read`.
+on:
+  workflow_call:
+    inputs:
+      check:
+        description: Command run in the repository root.
+        type: string
+        default: make check-ci
+
+permissions:
+  contents: read
+
+env:
+  STYLUA_VERSION: "2.6.0"
+  LUALS_VERSION: "3.19.2"
+
+jobs:
+  commit-lint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate conventional commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pattern='^(feat|fix|docs|refactor|perf|test|chore|ci|revert|style|build)(\([a-z0-9._-]+\))?!?: .+'
+          bad=0
+          while IFS= read -r sha; do
+            msg=$(git log -1 --format='%s' "$sha")
+            # Skip merge commits and git-generated reverts.
+            if [[ "$msg" =~ ^Merge\  ]] || [[ "$msg" =~ ^Revert\ \" ]]; then
+              continue
+            fi
+            if ! [[ "$msg" =~ $pattern ]]; then
+              echo "::error::Bad commit message: $msg ($sha)"
+              bad=1
+            fi
+          done < <(git rev-list "$BASE_SHA".."$HEAD_SHA")
+          if [[ "$bad" -eq 1 ]]; then
+            echo ""
+            echo "Expected format: type(scope): description"
+            echo "Allowed types: feat fix docs refactor perf test chore ci revert style build"
+            exit 1
+          fi
+
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned decompiled Darktide source
+        uses: hummat/darktide-devkit/.github/actions/darktide-source@main
+
+      # Installs into .lua/ and .luarocks/ in the repository root, which the repositories ignore.
+      - name: Install LuaJIT
+        uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: luajit-2.1
+
+      - name: Install LuaRocks
+        uses: leafo/gh-actions-luarocks@v6
+
+      - name: Install busted and luacheck
+        run: |
+          luarocks install busted
+          luarocks install luacheck
+
+      - name: Install StyLua, lua-language-server, shellcheck and ripgrep
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck ripgrep
+          curl -fsSL "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip" -o /tmp/stylua.zip
+          sudo unzip -o -q /tmp/stylua.zip -d /usr/local/bin
+          sudo chmod +x /usr/local/bin/stylua
+          curl -fsSL "https://github.com/LuaLS/lua-language-server/releases/download/${LUALS_VERSION}/lua-language-server-${LUALS_VERSION}-linux-x64.tar.gz" -o /tmp/luals.tar.gz
+          sudo mkdir -p /opt/lua-language-server
+          sudo tar -xzf /tmp/luals.tar.gz -C /opt/lua-language-server
+          sudo ln -sf /opt/lua-language-server/bin/lua-language-server /usr/local/bin/lua-language-server
+
+      - name: Install uv
+        if: hashFiles('pyproject.toml') != ''
+        uses: astral-sh/setup-uv@v7
+
+      - name: Sync Python dev dependencies
+        if: hashFiles('pyproject.toml') != ''
+        run: uv sync --group dev
+
+      - name: Run checks
+        env:
+          CHECK: ${{ inputs.check }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash -c "$CHECK"

@@ -1,16 +1,19 @@
 std = "lua51+luajit"
-max_line_length = 160
+max_line_length = 120
 
 read_globals = {
 	"APPLICATION_SETTINGS",
 	"Application",
 	"BUILD_IDENTIFIER",
+	"HEALTH_ALIVE",
 	"LOCAL_CONTENT_REVISION",
 	"Localize",
 	"Managers",
 	"Mods",
 	"ScriptUnit",
 	"Unit",
+	"Vector3",
+	"Vector3Box",
 	"fassert",
 	"get_mod",
 	"new_mod",
@@ -20,6 +23,7 @@ read_globals = {
 files["mods/build_dump/scripts/mods/build_dump/build_dump.lua"] = { ignore = { "431" } }
 
 -- The autopilot test installs the engine and DMF mocks as globals.
-files["tests/autopilot.lua"] = {
+files["tests/autopilot_spec.lua"] = {
+	std = "+busted",
 	globals = { "Application", "Managers", "Mods", "ScriptUnit", "Unit", "get_mod" },
 }

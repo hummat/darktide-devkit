@@ -155,14 +155,15 @@ mission).
 
 ## Development
 
-`make check` byte-compiles every mod and test Lua file with [LuaJIT](https://luajit.org/) (`luajit -bl`), runs
-[luacheck](https://github.com/lunarmodules/luacheck) from a
-sibling BetterBots checkout (`../BetterBots/bin/luacheck`, `LUACHECK=` overrides it), parses
-`tools/autopilot.sh` with `bash -n`, runs `tests/autopilot.lua` and the Python tests, and ends with
-`make engine-check`: every `scripts/...` module the mods and tests name must exist in the
-[decompiled source](https://github.com/Aussiemon/Darktide-Source-Code) (`../Darktide-Source-Code`, `DARKTIDE_SOURCE=` overrides it), and every class member a mod
-hooks must be assigned there. CI runs it against the revision in `darktide-source.json`, an hourly
-job against the newest one.
+`make check` formats the Lua and Python files, lints them ([LuaJIT](https://luajit.org/) parse of the mods,
+[luacheck](https://github.com/lunarmodules/luacheck), ruff, shellcheck on `tools/autopilot.sh`), runs
+lua-language-server and pyright, runs `tests/autopilot_spec.lua` with busted on LuaJIT and the Python
+tests with pytest, and ends with `make engine-check`: every `scripts/...` module the mods and tests
+name must exist in the [decompiled source](https://github.com/Aussiemon/Darktide-Source-Code)
+(`../Darktide-Source-Code`, `DARKTIDE_SOURCE=` overrides it), and every class member a mod hooks must
+be assigned there. `make check-ci` checks the formatting instead of applying it, and
+`uv sync --group dev` installs ruff, pyright and pytest. CI runs `make check-ci` against the revision
+in `darktide-source.json`, an hourly job `make engine-check` against the newest one.
 
 The CI that BetterBots, FullSolo and Hadron's Blessing share with this repo, and what to do after a
 game patch, are in [docs/game-updates.md](docs/game-updates.md). Which uses of DLC classes the repos
