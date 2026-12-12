@@ -1460,12 +1460,15 @@ end
 -- appearance: the view randomizes appearance preset and personality and resets the backstory as it
 --   enters (character_appearance_view.lua:81-213; _pages and the cleared _character_create_promise
 --   mark that done, :110,171). The name is set as the name input does (character_create.lua:1271-1283,
---   companion name only for an archetype with a companion). The final popup's skip-prologue choice
---   (character_appearance_view.lua:2884-2891) then continues with skip_onboarding, which uploads
---   (state_main_menu.lua:321-331, CharacterCreate.upload_profile character_create.lua:1448-1463).
+--   companion name only for an archetype with a companion). The final popup (character_appearance_view.lua:
+--   3028-3088 at 7c172513) always offers the prologue and offers the skip only when the account completed
+--   onboarding and the archetype allows it (no disable_prologue_skip, cryptic_archetype.lua:34). The
+--   autopilot takes the skip when offered, else the prologue; both upload (state_main_menu.lua:321-331,
+--   CharacterCreate.upload_profile character_create.lua:1502-1569).
 -- upload: StateMainMenu.update hands the result to _on_profile_create_completed (state_main_menu.lua:537-546),
---   read here through completed/failed (character_create.lua:1440-1446). That selects the new operative,
---   skips the onboarding story and starts the game (:333-386, _start_game_or_onboarding :156-174).
+--   read here through completed/failed (character_create.lua:1494-1500). That selects the new operative,
+--   skips the onboarding story if asked and starts the game or the onboarding's next chapter
+--   (:333-386, _start_game_or_onboarding :156-174).
 -- leaving: on_game_state_changed takes over once StateMainMenu exits.
 local function _run_create()
 	if _create_step == "class_selection" then
@@ -1523,8 +1526,11 @@ local function _run_create()
 
 		_character_create:set_name(MENU.OPERATIVE_NAME)
 		_character_create:set_companion_name(MENU.OPERATIVE_NAME)
+		local skip = Managers.data_service.account:has_completed_onboarding()
+			and not _ownership.archetype.disable_prologue_skip
+		_log("finishing the creator with " .. (skip and "the prologue skipped" or "the prologue"))
 		_next_create_step("upload")
-		Managers.event:trigger("event_create_new_character_continue", true)
+		Managers.event:trigger("event_create_new_character_continue", skip == true)
 	elseif _create_step == "upload" then
 		if not _character_create:completed() then
 			_create_step_waiting("no upload result")

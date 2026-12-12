@@ -70,8 +70,10 @@ Usage: tools/autopilot.sh [options]
                          hub or hub_mission
   --create-operative X   once the main menu has settled, create an operative of archetype X (veteran,
                          zealot, psyker, ogryn, adamant, broker, cryptic, dauntless) through the game's creator,
-                         named Autopilot, prologue skipped; the game then selects it and goes to the
-                         hub. Needs --stop-at main_menu (quit once it left the main menu), hub or
+                         named Autopilot, prologue skipped where the game offers the skip; the game
+                         then selects it and goes to the hub, or to the onboarding (cryptic always,
+                         which the autopilot cannot play). Needs --stop-at main_menu (quit once it
+                         left the main menu), hub or
                          hub_mission; not with --select-archetype, nor --buy-offer at the main menu
   --missions N           play N missions in one launch (default 1): after each return to the hub the
                          next SoloPlay mission starts from there. N above 1 needs --stop-at

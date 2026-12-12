@@ -299,12 +299,13 @@ describe("autopilot", function()
 		}
 	end
 
-	-- The creator's CharacterCreate: every archetype on offer; the test sets done and fail as the
-	-- upload's promise would (character_create.lua:1448-1463).
+	-- The creator's CharacterCreate: every archetype on offer, cryptic without the prologue skip
+	-- (cryptic_archetype.lua:34); the test sets done and fail as the upload's promise would
+	-- (character_create.lua:1494-1569).
 	local function new_character_create()
 		local archetypes = {}
 		for i, name in ipairs({ "veteran", "zealot", "psyker", "ogryn", "adamant", "broker", "cryptic", "dauntless" }) do
-			archetypes[i] = { name = name }
+			archetypes[i] = { name = name, disable_prologue_skip = name == "cryptic" or nil }
 		end
 		return {
 			archetype_options = function()
@@ -1368,6 +1369,9 @@ describe("autopilot", function()
 				set_selected_character_id = function(_, character_id)
 					writes[#writes + 1] = character_id
 					return selection_promise
+				end,
+				has_completed_onboarding = function()
+					return true
 				end,
 			},
 			store = {
@@ -4880,6 +4884,27 @@ describe("autopilot", function()
 				and count(events, "event_state_main_menu_continue") == 0
 				and solo_play_starts == 0,
 			"hub not reached after the creation"
+		)
+	end)
+
+	-- An archetype without the prologue skip (cryptic) finishes the creator with the prologue, as the
+	-- final popup offers nothing else (character_appearance_view.lua:3028-3088).
+	it("create_operative takes the prologue when the archetype has no skip", function()
+		load("stop_at=hub\ncreate_operative=cryptic\ntimeout_s=1000")
+		local creator = new_character_create()
+		views.main_menu_view = true
+		run(6)
+		views.main_menu_view, views.class_selection_view, class_view = false, true, { _character_create = creator }
+		run(2)
+		views.class_selection_view, views.character_appearance_view = false, true
+		appearance_view = { _pages = {} }
+		run(1)
+		assert.is_true(
+			creator.archetype == "cryptic"
+				and count(events, "event_create_new_character_continue") == 2
+				and event_args[#events][1] == false
+				and has_echo("autopilot: finishing the creator with the prologue"),
+			"cryptic creation did not take the prologue"
 		)
 	end)
 
