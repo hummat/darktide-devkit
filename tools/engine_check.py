@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Check the devkit mods against a decompiled Darktide source checkout.
+"""Check a mod repository's Lua against a decompiled Darktide source checkout.
 
-paths: every "scripts/..." module the mods and tests name exists in the source.
-hooks: every Class.member a mod hooks (mod:hook, mod:hook_safe, mod:hook_origin) is assigned as
-       Class.member = ... somewhere in the source. Members a class only inherits are not followed.
+The repository is the devkit checkout unless --repo names another one; it must be a git checkout. Every
+*.lua file git tracks in it is read: untracked and ignored Lua (worktrees, scratch, installed rocks) is not.
+
+paths: every "scripts/..." module a Lua file names exists in the source. Paths under scripts/mods/ are
+       the mods' own files, which the game source lacks, and are skipped.
+hooks: every Class.member a mod hooks (mod:hook, mod:hook_safe, mod:hook_origin, with the class as a
+       global, a "Class" string or CLASS.Class) is assigned as Class.member = ... somewhere in the
+       source. Members a class only inherits are not followed, and hooks on a lowercase local (such as
+       the instance a hook_require callback gets) are not checked. Files under a tests/ directory are
+       skipped here: their hooks are test fakes.
 
 The mods' other engine reads (view, manager and extension fields) are not checked; only a run in the
 game tests them. Errors print as "ERROR: ..." lines, which the engine-drift workflow copies into its issue.
@@ -19,7 +26,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 MODULE_PATH = re.compile(
     r'"(scripts/[A-Za-z0-9_/]*[A-Za-z0-9_])"'
 )  # A literal ending in "/" is a prefix, not a module.
-HOOK = re.compile(r'\bmod:hook(?:_safe|_origin)?\(\s*([A-Za-z_]\w*)\s*,\s*"([A-Za-z_]\w*)"')
+HOOK = re.compile(r'\bmod:hook(?:_safe|_origin)?\(\s*(?:CLASS\.)?"?([A-Z]\w*)"?\s*,\s*"([A-Za-z_]\w*)"')
 
 
 def read(path: Path) -> str:
@@ -27,25 +34,33 @@ def read(path: Path) -> str:
 
 
 def check(source: Path, repository: Path = REPOSITORY) -> list[str]:
-    """The errors of the mods and tests in repository against the source checkout; empty when they match."""
+    """The errors of the Lua files in repository against the source checkout; empty when they match."""
     if not (source / "scripts").is_dir():
         return [f"no decompiled source at {source} (clone https://github.com/Aussiemon/Darktide-Source-Code)"]
     modules = {
         path.relative_to(source).with_suffix("").as_posix(): path for path in (source / "scripts").rglob("*.lua")
     }
+    listing = subprocess.run(
+        ["git", "-C", str(repository), "ls-files", "-z", "--", "*.lua"], capture_output=True, text=True
+    )
+    if listing.returncode != 0:
+        return [f"cannot list the tracked Lua files of {repository}: {listing.stderr.strip()}"]
     errors, hooks = [], set()
-    for path in sorted((repository / "mods").rglob("*.lua")) + sorted((repository / "tests").glob("*.lua")):
-        name = path.relative_to(repository).as_posix()
+    for name in sorted(listing.stdout.split("\0")[:-1]):  # Each name ends in NUL.
+        path = repository / name
+        if not path.is_file():  # Tracked but deleted in the worktree.
+            continue
+        relative = Path(name)
         text = read(path)
         errors.extend(
             f"{name}: module {module} not found"
             for module in sorted(set(MODULE_PATH.findall(text)))
-            if module not in modules
+            if module not in modules and not module.startswith("scripts/mods/")
         )
-        if name.startswith("mods/"):
+        if "tests" not in relative.parts[:-1]:
             hooks.update((name, owner, member) for owner, member in HOOK.findall(text))
-    if not hooks:
-        errors.append("no hooks found in mods/; the hook pattern no longer matches the mods")
+    if not hooks and repository == REPOSITORY:  # The devkit's mods hook; another repository may not.
+        errors.append(f"no hooks found in {repository}; the hook pattern no longer matches the mods")
     texts = [read(path) for path in modules.values()]
     for name, owner, member in sorted(hooks):
         assignment = re.compile(rf"^{owner}\.{member}\s*=[^=]", re.M)
@@ -55,15 +70,22 @@ def check(source: Path, repository: Path = REPOSITORY) -> list[str]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Check the devkit mods against the decompiled source.")
+    parser = argparse.ArgumentParser(description="Check a mod repository's Lua against the decompiled source.")
     parser.add_argument(
         "--source",
         type=Path,
         default=REPOSITORY.parent / "Darktide-Source-Code",
         help="decompiled source checkout (default: ../Darktide-Source-Code)",
     )
-    source = parser.parse_args(argv).source.resolve()
-    errors = check(source)
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=REPOSITORY,
+        help="mod repository whose Lua is checked (default: this devkit checkout)",
+    )
+    args = parser.parse_args(argv)
+    source = args.source.resolve()
+    errors = check(source, args.repo.resolve())
     for error in errors:
         print("ERROR: " + error)
     if errors:

@@ -9,18 +9,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-# Steam Proton prefix on Linux.
-DEFAULT_DB = (
-    Path.home()
-    / ".local/share/Steam/steamapps/compatdata/1361210/pfx/drive_c/users/steamuser"
-    / "AppData/Roaming/Fatshark/Darktide/http_cache.db"
-)
+
+def default_db() -> Path:
+    """%APPDATA%\\Fatshark\\Darktide on Windows; the same folder in the Steam Proton prefix elsewhere."""
+    if os.name == "nt":
+        return Path(os.environ["APPDATA"]) / "Fatshark/Darktide/http_cache.db"
+    return (
+        Path.home()
+        / ".local/share/Steam/steamapps/compatdata/1361210/pfx/drive_c/users/steamuser"
+        / "AppData/Roaming/Fatshark/Darktide/http_cache.db"
+    )
+
+
 CATALOG_MARKER = "/items/versions/"
 
 
@@ -61,7 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Export the item catalog Darktide caches in http_cache.db.")
     commands = parser.add_subparsers(dest="command", required=True)
     export_parser = commands.add_parser("export", help="write the newest cached item catalog as JSON")
-    export_parser.add_argument("--db", type=Path, default=DEFAULT_DB, help=f"http_cache.db (default: {DEFAULT_DB})")
+    db = default_db()
+    export_parser.add_argument("--db", type=Path, default=db, help=f"http_cache.db (default: {db})")
     export_parser.add_argument("--out", type=Path, help="output JSON file (default: stdout)")
     args = parser.parse_args(argv)
 

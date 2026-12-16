@@ -4,7 +4,8 @@ name: Darktide check
 # the game's Lua, with busted and luacheck; StyLua; lua-language-server; shellcheck and ripgrep; uv
 # with the repository's dev group when it has a pyproject.toml), checks out the decompiled Darktide
 # source the repository pins (darktide-source.json) and runs the repository's own check command.
-# Pull requests also get the Conventional Commits check. Callers grant `contents: read`.
+# Pull requests also get the Conventional Commits check unless the caller sets `commit-lint: false`.
+# Callers grant `contents: read`.
 on:
   workflow_call:
     inputs:
@@ -12,6 +13,10 @@ on:
         description: Command run in the repository root.
         type: string
         default: make check-ci
+      commit-lint:
+        description: Check pull request commit subjects against Conventional Commits.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -22,7 +27,7 @@ env:
 
 jobs:
   commit-lint:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && inputs.commit-lint
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
