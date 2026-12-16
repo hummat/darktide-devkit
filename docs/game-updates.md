@@ -82,6 +82,29 @@ The callers use `@main`, so a change pushed here reaches all four repos on their
 disables a scheduled workflow after 60 days without activity in its repo; re-enable it from the
 repo's Actions tab.
 
+### Your own repo
+
+Any Darktide mod repo can call these workflows. A caller needs:
+
+- `darktide-source.json` with `git_revision`, the full hash of the source commit it last passed
+  against, and `game_version`. The check job reads it on every run.
+- A `make check-ci` target, or `with: check: <command>`.
+- With a `pyproject.toml`, a `dev` dependency group, since the workflow runs `uv sync --group dev`.
+- Conventional Commits subjects on pull requests, or `with: commit-lint: false`.
+- `issues: write` for the drift workflow.
+
+The check job installs the whole toolchain above on `ubuntu-latest`, whether your check uses it or
+not. To check your own mods' module paths and hooks, add this to your `check`; the devkit sits next
+to the source checkout, where the tool looks by default:
+
+```sh
+git clone --depth 1 https://github.com/hummat/darktide-devkit.git ../darktide-devkit
+python3 ../darktide-devkit/tools/engine_check.py --repo .
+```
+
+There are no release tags yet, so `@main` follows every change here; pin a commit hash instead to
+take changes when you choose.
+
 ## After a patch
 
 The drift jobs can only see a patch once the decompiled repo has published it. Until then the

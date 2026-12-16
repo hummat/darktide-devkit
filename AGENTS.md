@@ -1,8 +1,8 @@
 # darktide-devkit
 
 Shared Darktide dev tools for BetterBots (`../BetterBots`), Hadron's Blessing
-(`../hadrons-blessing`) and FullSolo (`../FullSolo`). `README.md` lists each tool, its output and
-its consumer.
+(`../hadrons-blessing`) and FullSolo (`../FullSolo`), and for any other Darktide mod author.
+`README.md` lists each tool and its output; `docs/autopilot.md` is the runner's full reference.
 
 - Scope: DMF dump mods and the `autopilot` mod in `mods/`, offline readers and the autopilot runner
   in `tools/`. Tools specific to one consumer stay in that consumer (FullSolo keeps
@@ -14,6 +14,8 @@ its consumer.
   shaping. Dump outputs are not committed here (`.gitignore`).
 - Consumers own their derived data: they import the raw output and commit the result in their own
   repo.
+- Tools stay usable outside the three sibling repos: paths are defaults with an override, no tool
+  needs a sibling checkout, and a feature only one consumer can use says so where it is documented.
 - `tools/` is Python 3 standard library only, apart from the bash runner `tools/autopilot.sh`.
 - Never create, select or play an operative of a DLC class the account does not own; bots of DLC
   classes are fine (`docs/dlc-classes.md`).
@@ -25,3 +27,11 @@ its consumer.
   pyright, busted on LuaJIT and pytest, then `make engine-check` against `../Darktide-Source-Code`).
   `make check-ci` checks formatting without applying it; `uv sync --group dev` installs the Python
   tools.
+
+## Writing for readers
+
+Decide what each text must convey before writing it, and keep only that. The README does two jobs:
+say what the devkit gives a Darktide mod author who knows none of the sibling repos, then get each
+tool running. Release notes and issue comments state the change or finding in a few plain
+sentences. Details a reader may want (every autopilot option, the CI contract, the patch procedure)
+go into supporting docs under `docs/`, linked once; no reader should need them.
