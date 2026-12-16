@@ -3090,11 +3090,6 @@ describe("autopilot", function()
 							return 3
 						end,
 					},
-					_party_manager = {
-						num_other_members = function()
-							return 0
-						end,
-					},
 					_current_issue_key = "loc_mission_board_view_issue_unknown",
 					can_start_mission = false,
 					selected = {},
@@ -3415,24 +3410,23 @@ describe("autopilot", function()
 				)
 			end
 
-			-- The operative's saved private-game toggle is on and he is alone: the board would refuse Play
-			-- (private_error), so the start runs with it off and the save keeps it on afterwards.
+			-- The operative's saved private-game toggle is off: the start runs as a private game, which
+			-- FullSoloOffline starts alone, and the save has it off again afterwards.
 			to_board("stop_at=hub_mission\nboard_mission=true\ntimeout_s=2000")
 			local logic = scene.board._mission_board_logic
-			logic._is_private, logic._save_data.private_match = true, true
 			scene.board._has_synced_missions_data, scene.board.can_start_mission, scene.board.closes = true, true, true
 			run(3)
 			assert.is_true(
 				scene.board.starts == 1
-					and scene.board.started_private == false
-					and logic._is_private == true
-					and logic._save_data.private_match == true
+					and scene.board.started_private == true
+					and logic._is_private == false
+					and logic._save_data.private_match == false
 					and (scene.saves or 0) >= 1
 					and has_echo(
-						"autopilot: board: private game switched off for the start (the operative's setting is restored "
+						"autopilot: board: private game switched on for the start (the operative's setting is restored "
 							.. "afterwards)"
 					),
-				"private game not switched off for the start, or the operative's setting not restored"
+				"private game not switched on for the start, or the operative's setting not restored"
 			)
 
 			-- havoc_mission: at level 30 the Havoc terminal opens as its hub interaction does; once its order
@@ -3643,22 +3637,19 @@ describe("autopilot", function()
 
 	-- horde_mission: the Psykhanium terminal opens as its hub interaction does, its Mortis Trials option
 	-- is pressed, the highest enabled danger selected once the trials view showed them, the private
-	-- game switched off for the start and restored in the board save, Play pressed only once the view
+	-- game switched on for the start and restored in the board save, Play pressed only once the view
 	-- allows it, and the trial then runs and wins as a mission (no extraction reason).
 	it("horde_mission starts the highest unlocked Mortis Trial from the Psykhanium terminal", function()
 		local function horde(locked)
 			local function option(disabled)
 				return { content = { hotspot = { disabled = disabled } } }
 			end
+			-- The test opens Play (can_start_mission) for a private game alone, as FullSoloOffline does;
+			-- left closed, the view shows the online refusal.
 			local play = {
 				_initialized = false,
-				_private_match = true,
-				_mission_board_save_data = { private_matchmaking = true },
-				_party_manager = {
-					num_other_members = function()
-						return 0
-					end,
-				},
+				_private_match = false,
+				_mission_board_save_data = { private_matchmaking = false },
 				_info_text = "loc_mission_board_cannot_private_match",
 				can_start_mission = false,
 				starts = 0,
@@ -3714,9 +3705,13 @@ describe("autopilot", function()
 		run(1)
 		assert.is_true(
 			table.concat(play.selected, ",") == "2"
-				and play._private_match == false
-				and has_echo("autopilot: horde: selected trial 2 of 3"),
-			"horde_mission did not select the highest enabled danger with the private game off"
+				and play._private_match == true
+				and has_echo("autopilot: horde: selected trial 2 of 3")
+				and has_echo(
+					"autopilot: horde: private game switched on for the start (the operative's setting is restored "
+						.. "afterwards)"
+				),
+			"horde_mission did not select the highest enabled danger with the private game on"
 		)
 		run(2)
 		assert.is_true(play.starts == 0, "Play pressed while the trials view kept it locked")
@@ -3724,8 +3719,8 @@ describe("autopilot", function()
 		run(1)
 		assert.is_true(
 			play.starts == 1
-				and play.started_private == false
-				and play._mission_board_save_data.private_matchmaking == true
+				and play.started_private == true
+				and play._mission_board_save_data.private_matchmaking == false
 				and has_echo(
 					"autopilot: horde mission started (map=horde_a challenge=3 resistance=3 circumstance=nil "
 						.. "credits=150 xp=300)"
@@ -3763,7 +3758,7 @@ describe("autopilot", function()
 		assert.is_true(
 			quits == 1
 				and play.starts == 0
-				and play._mission_board_save_data.private_matchmaking == true
+				and play._mission_board_save_data.private_matchmaking == false
 				and has_echo(
 					"autopilot: quitting (failed: horde_mission: Play stayed locked "
 						.. "(loc_mission_board_cannot_private_match) after 30 s)"
@@ -3790,24 +3785,21 @@ describe("autopilot", function()
 	-- expedition_mission: the expedition terminal opens; once it fetched its nodes and their enter
 	-- animation finished, the highest unlocked danger page with an unlocked node that has a mission of
 	-- that danger is turned to (a locked node and the quickplay button are passed over), the node
-	-- selected, the private game switched off and restored in the save, Play pressed once allowed, and
+	-- selected, the private game switched on and restored in the save, Play pressed once allowed, and
 	-- the expedition completes as an extraction.
 	it("expedition_mission starts a node mission from the expedition terminal", function()
 		local function expedition()
+			-- The test opens Play (can) for a private game alone, as FullSoloOffline does; left closed, the
+			-- view shows the online refusal.
 			local view = {
 				fetched = false,
 				anim = false,
 				can = false,
 				starts = 0,
 				_page_index = 1,
-				_current_match_visibility = "private",
+				_current_match_visibility = "public",
 				_info_text = "loc_mission_board_cannot_private_match",
-				save_data = { private_match = true },
-				_party_manager = {
-					num_other_members = function()
-						return 0
-					end,
-				},
+				save_data = { private_match = false },
 				_page_settings = {
 					{ name = "malice", is_unlocked = true, filter = { challenge = 2, resistance = 2 } },
 					{ name = "heresy", is_unlocked = true, filter = { challenge = 3, resistance = 3 } },
@@ -3878,8 +3870,8 @@ describe("autopilot", function()
 					return self.can, "warning", self._info_text
 				end,
 				cb_toggle_private_match = function(self)
-					self._current_match_visibility = "public"
-					self.save_data.private_match = false
+					self._current_match_visibility = "private"
+					self.save_data.private_match = true
 				end,
 				cb_start_selected_mission = function(self)
 					self.starts = self.starts + 1
@@ -3913,9 +3905,13 @@ describe("autopilot", function()
 			view.selection == view._selectables[3]
 				and view.hovered == view._selectables[3]
 				and view._page_index == 2
-				and view._current_match_visibility == "public"
-				and has_echo("autopilot: expedition: selected node n3 on page heresy"),
-			"expedition_mission did not select the highest unlocked danger's node with the private game off"
+				and view._current_match_visibility == "private"
+				and has_echo("autopilot: expedition: selected node n3 on page heresy")
+				and has_echo(
+					"autopilot: expedition: private game switched on for the start (the operative's setting is "
+						.. "restored afterwards)"
+				),
+			"expedition_mission did not select the highest unlocked danger's node with the private game on"
 		)
 		run(2)
 		assert.is_true(view.starts == 0, "Play pressed while the terminal kept it locked")
@@ -3923,9 +3919,9 @@ describe("autopilot", function()
 		run(1)
 		assert.is_true(
 			view.starts == 1
-				and view.started_private == false
+				and view.started_private == true
 				and view.started_mission.id == "e2"
-				and view.save_data.private_match == true
+				and view.save_data.private_match == false
 				and has_echo(
 					"autopilot: expedition mission started (node=n3 map=exp_b challenge=3 resistance=3 "
 						.. "credits=700 xp=1200)"
@@ -4056,13 +4052,12 @@ describe("autopilot", function()
 					is_mission_locked = function(_, mission)
 						return mission.locked == true
 					end,
-					is_private_match = function()
-						return false
+					_is_private = false,
+					is_private_match = function(self)
+						return self._is_private
 					end,
-				},
-				_party_manager = {
-					num_other_members = function()
-						return 0
+					set_private_matchmaking = function(self, value)
+						self._is_private = value
 					end,
 				},
 				_current_issue_key = "loc_mission_board_view_issue_unknown",

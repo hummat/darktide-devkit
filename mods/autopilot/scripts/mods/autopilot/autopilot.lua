@@ -3902,7 +3902,7 @@ do
 	end
 end
 
--- Gives the board logic back the operative's private-game toggle that the pick switched off. The
+-- Gives the board logic back the operative's private-game toggle that the pick switched on. The
 -- logic's destroy, run by close_view now or later, writes _is_private into the save and queues it
 -- (mission_board_view_logic.lua:97-106), so both get it back.
 _board.restore_private = function(logic)
@@ -3919,17 +3919,19 @@ _board.restore_private = function(logic)
 end
 
 -- Selects the picked board mission and readies Play. The board keeps the operative's private-game
--- toggle in his save (mission_board_view_logic.lua:58-61) and refuses a private game alone
--- (private_error, mission_board_view.lua:1080-1085). It is switched off through the logic's setter
--- (:543-545) for this start only.
+-- toggle in his save (mission_board_view_logic.lua:58-61). Online it refuses a private game alone
+-- (private_error, mission_board_view.lua:1080-1085); FullSoloOffline starts it offline (FullSolo
+-- early.lua skip_private_start_check). A toggle that is off is switched on through the logic's
+-- setter (:543-545) for this start only, so every board run proves that; without FullSoloOffline
+-- Play stays disabled. The board save's default is off (save_data.lua:154-158).
 _board.select = function(view, logic, mission)
 	view:set_selected_mission(mission.id) -- mission_board_view.lua:1392-1394
 	_board.step, _board.t, _board.mission = "ready", _clock, mission
 	_board.private = nil
-	if logic:is_private_match() and view._party_manager:num_other_members() < 1 then
-		_board.private = logic:is_private_match()
-		logic:set_private_matchmaking(false)
-		_log("board: private game switched off for the start (the operative's setting is restored afterwards)")
+	if not logic:is_private_match() then
+		_board.private = false
+		logic:set_private_matchmaking(true)
+		_log("board: private game switched on for the start (the operative's setting is restored afterwards)")
 	end
 end
 
@@ -4180,8 +4182,11 @@ end
 -- missions. The highest enabled option is selected as its press does (_set_selected_option :343-366,
 -- _cb_on_options_button_pressed :368-371) and Play goes through the view's callback once
 -- _update_can_start_mission allows it (:529-574); the callback closes the terminal and asks the
--- party for the mission (:230-249). A private game alone locks Play (:550-555); it is switched off
--- through the view's toggle (:780-803) and the board save gets it back after the start.
+-- party for the mission (:230-249). Online a private game alone locks Play (:550-555);
+-- FullSoloOffline starts it offline (FullSolo early.lua skip_private_start_check). A private game
+-- that is off is switched on through the view's toggle (:780-803), so every trial run proves that;
+-- without FullSoloOffline Play stays locked. The board save gets the operative's setting back after
+-- the start.
 _board.run_horde = function()
 	local terminal = _view_active("training_grounds_view") and Managers.ui:view_instance("training_grounds_view")
 	-- The horde views' engine objects; the step checks below rule out nil before any field read.
@@ -4235,15 +4240,16 @@ _board.run_horde = function()
 		_board.step, _board.t = "ready", _clock
 		_log(string.format("horde: selected trial %d of %d", index, #play._option_widgets))
 		local save_data = play._mission_board_save_data
-		if play._private_match and play._party_manager:num_other_members() < 1 then
+		if not play._private_match then
+			local private = save_data and save_data.private_matchmaking
 			play:_callback_toggle_private_matchmaking()
 			_board.restore = function()
 				if save_data then
-					save_data.private_matchmaking = true
+					save_data.private_matchmaking = private
 					Managers.save:queue_save()
 				end
 			end
-			_log("horde: private game switched off for the start (the operative's setting is restored afterwards)")
+			_log("horde: private game switched on for the start (the operative's setting is restored afterwards)")
 		end
 		return
 	elseif not (play and play.can_start_mission) then
@@ -4281,9 +4287,12 @@ end
 -- :1006-1018). The page is turned to as request_page_at does (:1182-1190) and the node selected as
 -- the quickplay preselect does (_set_hovered and _set_selection :523-530,1284-1358). Play goes
 -- through the view's callback once _update_can_start_mission allows it (:823-903); the callback asks
--- the party for the node's mission and closes the view (:1020-1060). A private game alone locks Play
--- (:880-891); it is switched off through the view's toggle (:955-976) and the expedition save gets
--- it back after the start (set_saved_match_visibility :1425-1432).
+-- the party for the node's mission and closes the view (:1020-1060). Online a private game alone
+-- locks Play (:880-891); FullSoloOffline starts it offline (FullSolo early.lua
+-- skip_private_start_check). A public game is switched to private through the view's toggle
+-- (:955-976), so every expedition run proves that; without FullSoloOffline Play stays locked. The
+-- expedition save gets the operative's setting back after the start (set_saved_match_visibility
+-- :1425-1432).
 _board.run_expedition = function()
 	-- The expedition view's engine object; the step checks below rule out nil before any field read.
 	---@type any
@@ -4341,13 +4350,14 @@ _board.run_expedition = function()
 		_board.step, _board.t = "ready", _clock
 		_log(string.format("expedition: selected node %s on page %s", tostring(node.id), pages[page_index].name))
 		local save_data = view.save_data
-		if view._current_match_visibility == "private" and view._party_manager:num_other_members() < 1 then
+		if view._current_match_visibility == "public" then
+			local private = save_data.private_match
 			view:cb_toggle_private_match()
 			_board.restore = function()
-				save_data.private_match = true
+				save_data.private_match = private
 				Managers.save:queue_save()
 			end
-			_log("expedition: private game switched off for the start (the operative's setting is restored afterwards)")
+			_log("expedition: private game switched on for the start (the operative's setting is restored afterwards)")
 		end
 		return
 	elseif not view:get_can_start_mission() then
