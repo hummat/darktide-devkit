@@ -86,6 +86,7 @@ class EngineCheckTest(unittest.TestCase):
                 hooking / "scripts/mods/X/x.lua",
                 'local helper = mod:io_dofile("X/scripts/mods/X/helper")\n'
                 'local own = require("scripts/mods/X/helper")\n'
+                'local contexts = { "scripts/systems" }\n'
                 'mod:hook_safe("ObjectiveSystem", "start", function(self) end)\n'
                 'mod:hook_safe("ObjectiveSystem", "finish", function(self) end)\n'
                 'mod:hook(CLASS.ObjectiveSystem, "update", function(func, self) end)\n'
@@ -100,7 +101,8 @@ class EngineCheckTest(unittest.TestCase):
             hooking_errors = engine_check.check(source, hooking)
             plain_errors = engine_check.check(source, plain)
 
-        # String and CLASS owners are checked; the mod's own scripts/mods/ path and a hook on a local are not.
+        # String and CLASS owners are checked; a source directory, the mod's own scripts/mods/ path and a hook
+        # on a local are not errors.
         self.assertEqual(
             hooking_errors,
             [

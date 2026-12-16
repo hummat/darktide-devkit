@@ -4,8 +4,8 @@
 The repository is the devkit checkout unless --repo names another one; it must be a git checkout. Every
 *.lua file git tracks in it is read: untracked and ignored Lua (worktrees, scratch, installed rocks) is not.
 
-paths: every "scripts/..." module a Lua file names exists in the source. Paths under scripts/mods/ are
-       the mods' own files, which the game source lacks, and are skipped.
+paths: every "scripts/..." module or directory a Lua file names exists in the source. Paths under
+       scripts/mods/ are the mods' own files, which the game source lacks, and are skipped.
 hooks: every Class.member a mod hooks (mod:hook, mod:hook_safe, mod:hook_origin, with the class as a
        global, a "Class" string or CLASS.Class) is assigned as Class.member = ... somewhere in the
        source. Members a class only inherits are not followed, and hooks on a lowercase local (such as
@@ -20,7 +20,7 @@ import argparse
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 MODULE_PATH = re.compile(
@@ -40,6 +40,7 @@ def check(source: Path, repository: Path = REPOSITORY) -> list[str]:
     modules = {
         path.relative_to(source).with_suffix("").as_posix(): path for path in (source / "scripts").rglob("*.lua")
     }
+    directories = {parent.as_posix() for module in modules for parent in PurePosixPath(module).parents}
     listing = subprocess.run(
         ["git", "-C", str(repository), "ls-files", "-z", "--", "*.lua"], capture_output=True, text=True
     )
@@ -55,7 +56,7 @@ def check(source: Path, repository: Path = REPOSITORY) -> list[str]:
         errors.extend(
             f"{name}: module {module} not found"
             for module in sorted(set(MODULE_PATH.findall(text)))
-            if module not in modules and not module.startswith("scripts/mods/")
+            if module not in modules and module not in directories and not module.startswith("scripts/mods/")
         )
         if "tests" not in relative.parts[:-1]:
             hooks.update((name, owner, member) for owner, member in HOOK.findall(text))
