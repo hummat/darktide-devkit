@@ -19,6 +19,7 @@ local MENU = {
 local MISSION = {
 	SETTLE_S = 20, -- bots spawn and the level streams in after the player unit
 	RUN_THROUGH_SPEED = 2, -- main-path distance per second, Testify's default (combat_test_cases.lua:117)
+	HAVOC_OPENING_SPEED = 6, -- cover long approaches within the smoke test's deadline
 	-- The run-through keeps the player's own height while the path point lies within this band of his
 	-- feet (below, above), so the ground and gravity carry him; outside it, a step up or another floor,
 	-- he goes onto the point RUN_THROUGH_LIFT up, as Testify does every frame
@@ -102,6 +103,9 @@ local PLAN_KEYS = {
 	"expedition_mission",
 	"havoc_reward",
 	"exchange_offers",
+	"board_map",
+	"horde_first_wave",
+	"import_choices",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
 -- fetches (contracts.lua:6-9 creates a missing contract), new operatives and the Havoc terminal's
@@ -120,6 +124,7 @@ local ACCOUNT_KEYS = {
 	"create_operative",
 	"buy_cosmetic",
 	"havoc_reward",
+	"import_choices",
 }
 -- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
 local PLAN_COUNTS = { contract_reroll = true, missions = true }
@@ -162,7 +167,7 @@ local PLAN_DEFAULTS = {
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
-	mission_end = { quit = true, complete = true, run_through = true },
+	mission_end = { quit = true, complete = true, run_through = true, opening = true },
 	after_end = { quit = true, main_menu = true, hub = true },
 	buy_offer = { credits = true, armoury = true, marks = true }, -- no default: unset buys nothing
 	-- No default: unset takes any offer. An offer's description.type names what it sells
@@ -389,6 +394,23 @@ local function _parse_value(key, text)
 			ops[#ops + 1] = op
 		end
 		return ops
+	end
+	if key == "board_map" then
+		return text:match("^[a-z0-9_]+$")
+	elseif key == "horde_first_wave" then
+		if text == "true" or text == "false" then
+			return text == "true"
+		end
+		return nil
+	elseif key == "import_choices" then
+		local choices = {}
+		for choice in (text .. ","):gmatch("([^,]*),") do
+			if choice ~= "import" and choice ~= "keep" then
+				return nil
+			end
+			choices[#choices + 1] = choice
+		end
+		return choices
 	end
 	local default = PLAN_DEFAULTS[key]
 	if PLAN_COUNTS[key] then
@@ -1609,6 +1631,46 @@ local function _run_create()
 	end
 end
 
+-- Use the shown popup's button callback, which also closes it. Match both FullSolo
+-- import labels and the title so unrelated warnings never consume the script's choices.
+do
+	local index = 1
+	function _board.answer_import()
+		local elements = Managers.ui._ui_constant_elements
+		local handler = elements and elements:element("ConstantElementPopupHandler")
+		local popup = handler and handler:active_popup()
+		if not popup or popup.closing then
+			return
+		end
+
+		local data = popup.data
+		local title, options = data.title_text_unlocalized, data.options
+		if
+			not title
+			or not (title == "Import your account's online changes?" or title:match("^Import .+'s online progress%?$"))
+			or not options
+			or #options ~= 2
+			or options[1].text ~= "Import"
+			or options[2].text ~= "Keep offline"
+		then
+			return
+		end
+
+		local choice = _plan.import_choices[index]
+		local widget = handler._content_widgets[choice == "import" and 1 or 2]
+		if not widget or widget.content.hotspot.disabled then
+			return
+		end
+
+		_log(string.format("offline import choice %d: %s", index, choice))
+		index = index + 1
+		handler:trigger_widget_callback(widget)
+		if index > #_plan.import_choices then
+			_quit("offline import choices answered")
+		end
+	end
+end
+
 local function _drive_menus()
 	if _view_active("title_view") then
 		-- A save without an accepted EULA gets the game's EULA popup during StateTitle's
@@ -1640,6 +1702,10 @@ local function _drive_menus()
 		_last_menu_action_t = _clock
 		_log("continuing past the title screen")
 		Managers.event:trigger("event_state_title_continue")
+	elseif _plan.import_choices then
+		if _view_active("main_menu_view") then
+			_board.answer_import()
+		end
 	elseif _plan.create_operative and not _create_step and _view_active("class_selection_view") then
 		_start_create(false)
 	elseif _main_menu_settled() then
@@ -1776,6 +1842,13 @@ local function _hook_objectives(MissionObjectiveSystem)
 	end)
 	mod:hook(MissionObjectiveSystem, "end_mission_objective", function(func, self, objective_name, group_id)
 		local objective = self:active_objective(objective_name, group_id)
+		-- The engine deletes the objective when it ends. Read its kind while it is still active.
+		-- Hidden objectives (penance trackers) never show on the HUD and do not count.
+		local main_opening = objective
+			and _run_through_t
+			and _plan.mission_end == "opening"
+			and not objective:is_side_mission()
+			and objective:use_hud()
 		func(self, objective_name, group_id)
 		if not objective or _finished then
 			return
@@ -1790,7 +1863,7 @@ local function _hook_objectives(MissionObjectiveSystem)
 			end
 		end
 		_log(string.format("objective ended %s (%s)", objective_name, pushed and "autopilot" or "flow"))
-		_run_extras.objective_ended(objective_name, pushed)
+		_run_extras.objective_ended(objective_name, pushed, main_opening)
 	end)
 end
 
@@ -2022,6 +2095,9 @@ do
 	-- (side.lua:184-199,281-283; side_by_unit side_system.lua:228-246), copied first: a death takes
 	-- the unit off that list.
 	local function kill_enemies(player_unit, position)
+		Attack = Attack or require("scripts/utilities/attack/attack")
+		DamageProfileTemplates = DamageProfileTemplates or require("scripts/settings/damage/damage_profile_templates")
+		Breed = Breed or require("scripts/utilities/breed")
 		local side = Managers.state.extension:system("side_system").side_by_unit[player_unit]
 		local targets = {}
 		for _, unit in ipairs(side and side:relation_units("enemy") or {}) do
@@ -2067,6 +2143,7 @@ do
 	-- (nav_queries.lua:7-26, Managers.state.nav_mesh:nav_world nav_mesh_manager.lua:600), 0.5 up,
 	-- through the game mode's physics-safe teleport (player_movement.lua:5-9).
 	local function teleport_to(unit)
+		PlayerMovement = PlayerMovement or require("scripts/utilities/player_movement")
 		local position = Unit.world_position(unit, 1)
 		local target = NavQueries.position_on_mesh(Managers.state.nav_mesh:nav_world(), position, 2, 2) or position
 		target.z = target.z + 0.5
@@ -2197,7 +2274,7 @@ do
 	-- level's volumes around it see the player. Scannables are left to scan. A unit is skipped only
 	-- for the interaction it was used for: a placed decoder turns its setup_decoding into decoding
 	-- (decoder_device_extension.lua:161-185), which it offers once the event stalls it (:204-220,300-306).
-	local function choose(records, player_unit, position)
+	local function choose(records, player_unit, position, objective_only)
 		local interactor_extension = ScriptUnit.extension(player_unit, "interactor_system")
 		local best, best_distance, visit, visit_distance
 		local function consider(unit, extension, record)
@@ -2223,6 +2300,9 @@ do
 					end
 				end
 			end
+		end
+		if objective_only then
+			return best and (not visit or best_distance <= visit_distance) and best or visit
 		end
 		local interactees = Managers.state.extension:system("interactee_system"):unit_to_extension_map()
 		for unit, extension in pairs(interactees) do
@@ -2251,7 +2331,7 @@ do
 		end
 	end
 
-	local function step()
+	local function step(only_objective)
 		local player_unit = _local_player_unit()
 		if not player_unit then
 			return false
@@ -2263,9 +2343,12 @@ do
 		Pickups = Pickups or require("scripts/settings/pickup/pickups")
 		Breed = Breed or require("scripts/utilities/breed")
 		local records = {}
+		if only_objective then
+			records[1] = { objective = only_objective }
+		end
 		for _, record in ipairs(_objectives) do
 			local objective = record.objective
-			if not objective:is_side_mission() then
+			if not only_objective and not objective:is_side_mission() then
 				records[#records + 1] = record
 				-- Stage and progression (mission_objective_base.lua:478,490): a capture zone's timer,
 				-- a timed objective's clock and banked scans all move them.
@@ -2310,13 +2393,18 @@ do
 		end
 
 		state.scan_t, state.holding = _clock, false
-		local position = Unit.world_position(player_unit, 1)
-		collect_materials(player_unit, position)
-		if _plan.side_pickups then
-			collect_side_pickups(player_unit)
+		if only_objective and state.horde_target then
+			return true
 		end
-		if _plan.kill_enemies then
-			kill_enemies(player_unit, position)
+		local position = Unit.world_position(player_unit, 1)
+		if not only_objective then
+			collect_materials(player_unit, position)
+			if _plan.side_pickups then
+				collect_side_pickups(player_unit)
+			end
+			if _plan.kill_enemies then
+				kill_enemies(player_unit, position)
+			end
 		end
 		if #records == 0 then
 			return false
@@ -2346,11 +2434,12 @@ do
 		end
 		state.zone = nil
 
-		local target = choose(records, player_unit, position)
+		local target = choose(records, player_unit, position, only_objective ~= nil)
 		if not target then
 			return false
 		end
 
+		state.horde_target = only_objective or nil
 		local objective_name = target.record.objective:name()
 		local interaction_type = target.extension and target.extension:interaction_type()
 		state.used[target.unit] = interaction_type or true
@@ -2370,9 +2459,55 @@ do
 		return true
 	end
 
-	local function objective_ended(objective_name, pushed)
+	-- Expedition small Tech Remnants use the stock pickup interaction. Visit the nearest
+	-- spawned remnant and wait a tick at it, then use it like any other mission interactable.
+	local function expedition_pickup(player_unit)
+		local pending = state.pending
+		if pending then
+			if _clock - pending.t < INTERACT_DELAY_S then
+				return true
+			end
+			state.pending = nil
+			local extension = Unit.alive(pending.unit) and ScriptUnit.has_extension(pending.unit, "interactee_system")
+			if extension then
+				interact(player_unit, pending.unit, extension)
+			end
+			return true
+		elseif state.scan_t and _clock - state.scan_t < SCAN_INTERVAL_S then
+			return false
+		end
+
+		state.scan_t = _clock
+		local position = Unit.world_position(player_unit, 1)
+		local pickup_system = Managers.state.extension:system("pickup_system")
+		local target, distance
+		for _, unit in ipairs(pickup_system._spawned_pickups) do
+			local name = Unit.get_data(unit, "pickup_type")
+			if not state.used[unit] and name and name:match("^expedition_loot_small_tier_[123]$") then
+				local candidate_distance = Vector3.distance_squared(Unit.world_position(unit, 1), position)
+				if not distance or candidate_distance < distance then
+					target, distance = unit, candidate_distance
+				end
+			end
+		end
+		if not target then
+			return false
+		end
+
+		state.used[target] = true
+		state.pending = { unit = target, t = _clock }
+		Component = Component or require("scripts/utilities/component")
+		NavQueries = NavQueries or require("scripts/utilities/nav_queries")
+		teleport_to(target)
+		return true
+	end
+
+	local function objective_ended(name, pushed, main_opening)
 		local list = pushed and state.autopilot or state.flow
-		list[#list + 1] = objective_name
+		list[#list + 1] = name
+		if main_opening and not pushed then
+			state.opening_objective = state.opening_objective or name
+		end
 	end
 
 	-- The run's summary once the mission ended: the objectives the level flow and the autopilot
@@ -2412,7 +2547,17 @@ do
 		end
 	end
 
-	_run_extras = { step = step, objective_ended = objective_ended, summary = summary, reset = reset }
+	_run_extras = {
+		step = step,
+		objective_ended = objective_ended,
+		summary = summary,
+		reset = reset,
+		kill_enemies = kill_enemies,
+		expedition_pickup = expedition_pickup,
+		opening_objective = function()
+			return state.opening_objective
+		end,
+	}
 end
 
 -- Every disabling state records its enemy in the disabled_character_state component and clears it
@@ -2492,12 +2637,12 @@ end
 -- frame, so he fell and landed all the time; here he keeps his own height while the point lies within
 -- MISSION.RUN_THROUGH_STEP_BELOW/ABOVE of his feet, and only a step up or another floor puts him
 -- onto the point MISSION.RUN_THROUGH_LIFT up.
-local function _advance_path(dt)
+local function _advance_path(dt, speed)
 	if _path_end_t then
 		return
 	end
 
-	_path_distance = math.min(_path_distance + dt * MISSION.RUN_THROUGH_SPEED, _path_total)
+	_path_distance = math.min(_path_distance + dt * (speed or MISSION.RUN_THROUGH_SPEED), _path_total)
 	local position = MainPathQueries.position_from_distance(_path_distance)
 	local player_unit = _local_player_unit()
 	if position and player_unit then
@@ -2600,14 +2745,160 @@ local function _run_through(dt)
 	end
 end
 
-local function _run_mission(dt)
-	local elapsed = _mission_elapsed_s()
-	if not elapsed then
+do
+	local walking, chose, entered, next_scan
+
+	function _board.hook_horde_movement()
+		mod:hook_require("scripts/extension_systems/input/human_unit_input", function(HumanUnitInput)
+			mod:hook(HumanUnitInput, "get", function(original, self, action)
+				if
+					walking
+					and not _finished
+					and action == "move"
+					and self._player == Managers.player:local_player(1)
+				then
+					return Vector3(0, 1, 0)
+				end
+				return original(self, action)
+			end)
+		end)
+	end
+
+	-- Choose through the real card UI and wait for the host to register that family.
+	-- Never send a ready/portal/wave event: the level owns the transition and wave count.
+	function _board.run_first_wave(elapsed)
+		walking = false
+		if _game_mode_name() ~= "survival" then
+			_quit("failed: horde_first_wave: expected survival")
+			return
+		end
+		local mode = Managers.state.game_mode:game_mode()
+		local wave = mode:get_current_wave()
+		local player = Managers.player:local_player(1)
+		local elements = Managers.ui._ui_constant_elements
+		local cards = elements and elements:element("ConstantElementMissionBuffs")
+		local context = cards and cards._context
+		local widget = cards and cards._buff_widgets and cards._buff_widgets[1]
+		if
+			not chose
+			and wave == 0
+			and context
+			and context.is_choice
+			and context.is_buff_family
+			and not context.buff_chosen
+			and cards:using_input()
+			and widget
+			and not widget.content.hotspot.disabled
+		then
+			chose = context.buffs[1].buff_name
+			_log(string.format("horde: chose %s from %d buff families", chose, #context.buffs))
+			cards:_handle_choice_resolution(1, false)
+		end
+
+		local family = chose and mode._mission_buffs_manager:get_buff_family_selected_by_player(player)
+		local island = mode._current_island
+		if family == chose and family and island and mode:get_total_waves_completed() >= 1 then
+			_quit("Mortis Trial first wave completed")
+		elseif elapsed and elapsed >= _plan.duration_s then
+			local missing = not family and "buff family not selected"
+				or not island and "arena not entered"
+				or wave == 0 and "first wave not started"
+				or "first wave not completed"
+			_quit("failed: horde_first_wave: " .. missing)
+		elseif island then
+			if not entered then
+				entered = true
+				_log("horde: entered island " .. island)
+			end
+			local unit = _local_player_unit()
+			if unit and mode:is_wave_in_progress() and (not next_scan or _clock >= next_scan) then
+				next_scan = _clock + 1
+				_run_extras.kill_enemies(unit, Unit.world_position(unit, 1))
+			elseif unit and wave == 0 then
+				-- The arena shows a separate start objective after the portal. The flow may
+				-- scope it to a level group, so look it up among the active objectives.
+				local system = Managers.state.extension:system("mission_objective_system")
+				for objective in pairs(system:active_objectives()) do
+					if objective:name() == "objective_psykhanium_start_waves" then
+						_run_extras.step(objective)
+						break
+					end
+				end
+			end
+		elseif not (cards and cards:using_input()) and not Managers.state.cinematic:is_playing() then
+			walking = true
+		end
+	end
+end
+
+-- Opening smoke tests quit at a gameplay checkpoint. Nothing in this path pushes stalled
+-- objectives, completes the game mode or writes a reward.
+function _run_extras.run_opening(dt, elapsed)
+	local manager = Managers.state.game_mode
+	local expedition = _plan.expedition_mission
+	local expected_mode = expedition and "expedition" or "coop_complete_objective"
+	if _game_mode_name() ~= expected_mode then
+		_quit("failed: opening: expected " .. expected_mode)
 		return
 	end
 
-	if _plan.invulnerable and not _invulnerable_applied then
+	local unit = _local_player_unit()
+	if expedition then
+		local loot = manager:game_mode():get_loot_handler():collected_team_loot_by_type("small")
+		if loot > 0 then
+			_quit(string.format("Expedition Tech Remnants collected (%d)", loot))
+			return
+		end
+	else
+		local objective = _run_extras.opening_objective()
+		if objective then
+			_quit("Havoc main objective completed (" .. objective .. ")")
+			return
+		end
+	end
+
+	if manager:end_conditions_met() or elapsed >= _plan.duration_s then
+		if not expedition and _path_distance then
+			_log(string.format("Havoc path distance %.0f of %.0f", _path_distance, _path_total))
+		end
+		local missing = expedition and "no Expedition loot collected" or "no Havoc objective cleared"
+		_quit("failed: opening: " .. missing)
+		return
+	end
+	if not unit then
+		return
+	end
+	if expedition and _run_extras.expedition_pickup(unit) then
+		return
+	end
+
+	MainPathQueries = MainPathQueries or require("scripts/utilities/main_path_queries")
+	if not _run_through_t then
+		if not MainPathQueries.is_main_path_registered() then
+			return
+		end
+		_start_run_through()
+	end
+	_protect_players()
+	if not _free_disabled_players() and (expedition or not _run_extras.step()) then
+		_advance_path(dt, not expedition and MISSION.HAVOC_OPENING_SPEED)
+		_teleport_blocked_bots()
+	end
+end
+
+local function _run_mission(dt)
+	local elapsed = _mission_elapsed_s()
+	if elapsed and _plan.invulnerable and not _invulnerable_applied then
 		_make_player_invulnerable()
+	end
+	if _plan.horde_first_wave then
+		_board.run_first_wave(elapsed)
+		return
+	elseif not elapsed then
+		return
+	elseif _plan.mission_end == "opening" then
+		_run_extras.run_opening(dt, elapsed)
+		return
 	end
 	-- The outcome for the missions=N log, once evaluate_end_conditions set it
 	-- (game_mode_manager.lua:385-390,437-443).
@@ -3675,9 +3966,11 @@ _board.campaign_mission = function(view, logic)
 		return nil
 	end
 	for _, entry in ipairs(list:_get_campaign_missions(campaign)) do
-		local mission = list:_get_mission_by_key(entry.mission)
-		if mission and not logic:is_mission_locked(mission, mission.campaign) then
-			return mission
+		if not _plan.board_map or entry.mission == _plan.board_map then
+			local mission = list:_get_mission_by_key(entry.mission)
+			if mission and not logic:is_mission_locked(mission, mission.campaign) then
+				return mission
+			end
 		end
 	end
 	return nil
@@ -3702,6 +3995,7 @@ _board.run = function()
 	elseif _clock - _board.t >= _board.step_s then
 		local campaign = _plan.board_campaign
 		local what = _board.step == "open" and "the board showed no missions"
+			or _board.step == "pick" and _plan.board_map and "story mission " .. _plan.board_map .. " missing or locked"
 			or _board.step == "pick" and campaign and "no unlocked " .. campaign .. " story mission on the board page"
 			or _board.step == "pick" and "no unlocked " .. (_plan.board_category or "common") .. " mission on the board page"
 			or _board.step == "started" and "the board stayed open after Play"
@@ -4600,6 +4894,13 @@ function mod.on_game_state_changed(status, state)
 	end
 
 	if status == "exit" and state == "GameplayStateRun" then
+		if _plan.horde_first_wave then
+			_quit("failed: horde_first_wave: mission ended before first-wave proof")
+			return
+		elseif _plan.mission_end == "opening" then
+			_quit("failed: opening: mission ended before the checkpoint")
+			return
+		end
 		_mission_ended = true
 		_missions_ended = _missions_ended + 1
 		_log("mission ended")
@@ -4642,7 +4943,11 @@ if _plan then
 	-- mission_end=quit quits the game inside the first mission.
 	if
 		_plan.missions > 1
-		and not (_plan.stop_at == "hub_mission" and _plan.after_end == "hub" and _plan.mission_end ~= "quit")
+		and not (
+			_plan.stop_at == "hub_mission"
+			and _plan.after_end == "hub"
+			and (_plan.mission_end == "complete" or _plan.mission_end == "run_through")
+		)
 	then
 		_plan_refusal =
 			"missions above 1 need stop_at=hub_mission, after_end=hub and mission_end complete or run_through"
@@ -4652,6 +4957,13 @@ if _plan then
 		_plan_refusal = "buy_kind needs buy_offer"
 	elseif _plan.buy_kind == "gadget" and _plan.buy_offer == "armoury" then
 		_plan_refusal = "buy_kind=gadget needs buy_offer credits or marks"
+	elseif _raw_plan.import_choices and not _plan.import_choices then
+		_plan_refusal = "invalid import_choices (use import and keep)"
+	elseif
+		_plan.import_choices
+		and (_plan.stop_at ~= "main_menu" or _plan.create_operative or _plan.buy_offer or _plan.select_archetype)
+	then
+		_plan_refusal = "import_choices needs stop_at=main_menu, without creating, buying or selecting an operative"
 	elseif _raw_plan.craft and not _plan.craft then
 		_plan_refusal = "invalid craft '" .. _raw_plan.craft .. "'"
 	elseif _plan.craft and not _plan.buy_offer then
@@ -4689,12 +5001,24 @@ if _plan then
 		_plan_refusal = starts[1] .. " needs stop_at=hub_mission"
 	elseif starts[2] then
 		_plan_refusal = starts[1] .. " and " .. starts[2] .. " both start the hub mission; pick one"
+	elseif _plan.mission_end == "opening" and not (_plan.havoc_mission or _plan.expedition_mission) then
+		_plan_refusal = "mission_end=opening needs havoc_mission or expedition_mission"
+	elseif _plan.mission_end == "opening" and _plan.after_end ~= "quit" then
+		_plan_refusal = "mission_end=opening needs after_end=quit"
 	-- The run-through walks one main path to the level flow's end. A Mortis Trial ends when its waves
 	-- are done (game_mode_survival.lua:222-286); an expedition builds its levels at run time
 	-- (expedition_generation_handler.lua:203).
+	elseif _raw_plan.horde_first_wave and _plan.horde_first_wave == nil then
+		_plan_refusal = "invalid horde_first_wave (use true or false)"
+	elseif _plan.horde_first_wave and (not _plan.horde_mission or _plan.mission_end ~= "quit") then
+		_plan_refusal = "horde_first_wave needs horde_mission and mission_end=quit"
 	elseif (_plan.horde_mission or _plan.expedition_mission) and _plan.mission_end == "run_through" then
 		_plan_refusal = starts[1] .. " needs mission_end quit or complete"
 	-- The Special Assignments page lists story missions only (view_element_campaign_mission_list.lua:19-26).
+	elseif _raw_plan.board_map and not _plan.board_map then
+		_plan_refusal = "invalid board_map (use a map ID)"
+	elseif _plan.board_map and not _plan.board_campaign then
+		_plan_refusal = "board_map needs board_campaign"
 	elseif _plan.board_campaign and not _plan.board_mission then
 		_plan_refusal = "board_campaign needs board_mission"
 	elseif _plan.board_campaign and (_plan.board_category or _plan.board_circumstance) then
@@ -4723,7 +5047,9 @@ if _plan then
 
 	if _plan.stop_at == "mission" or _plan.stop_at == "hub_mission" then
 		mod:hook_require(MISSION.GAMEPLAY_STATE_RUN_PATH, _hook_gameplay_run)
-		if _plan.mission_end == "run_through" then
+		if _plan.horde_first_wave then
+			_board.hook_horde_movement()
+		elseif _plan.mission_end == "run_through" or (_plan.mission_end == "opening" and _plan.havoc_mission) then
 			mod:hook_require(MISSION.OBJECTIVE_SYSTEM_PATH, _hook_objectives)
 		end
 	end

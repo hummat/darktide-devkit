@@ -12,12 +12,14 @@ Usage: tools/autopilot.sh [options]
                          mission from the main menu; hub: continue from the main menu like its Play
                          button, run the hub checks in the hub and quit; hub_mission: run the hub
                          checks, then start the SoloPlay mission from the hub (default mission)
-  --duration S           seconds in the mission, after it settles, before the mission end action
-                         (default 600; not used with --stop-at hub)
+  --duration S           seconds after mission settle before the end action, or the time allowed
+                         to reach the opening checkpoint (default 600; not used with --stop-at hub)
   --mission-end X        quit: quit the game; complete: win the mission; run_through: teleport the
                          player along the main path, collecting nearby materials and doing open
                          objectives' interactions and zones, until the level flow ends the mission;
                          stalled objectives are pushed, a stalled mission forced (default quit)
+                         opening: quit after collecting Expedition loot or clearing a Havoc main
+                         objective, without forcing a win (hub terminal starts only)
   --after-end X          once the mission or hub checks have ended, quit: quit the game; main_menu: exit
                          to the main menu, then quit; hub (after a mission only): wait until the game
                          is back in the hub (FullSolo continues from the main menu by itself), echo
@@ -75,6 +77,10 @@ Usage: tools/autopilot.sh [options]
                          which the autopilot cannot play). Needs --stop-at main_menu (quit once it
                          left the main menu), hub or
                          hub_mission; not with --select-archetype, nor --buy-offer at the main menu
+  --import-choices C[,C...]
+                         answer the offline character transfer prompts in order: import or keep.
+                         Use a disposable save and --stop-at main_menu. Not with --create-operative,
+                         --buy-offer or --select-archetype.
   --missions N           play N missions in one launch (default 1): after each return to the hub the
                          next SoloPlay mission starts from there. N above 1 needs --stop-at
                          hub_mission, --after-end hub and --mission-end complete or run_through
@@ -97,10 +103,13 @@ Usage: tools/autopilot.sh [options]
                          campaign C (player-journey, no-mans-land, spillway) and take its first
                          story mission the board does not lock; not with --board-category or
                          --board-circumstance
+  --board-map MAP        with --board-campaign, pick the mission by map ID (e.g. km_enforcer_twins)
   --horde-mission        start each hub mission from the Psykhanium terminal instead of SoloPlay's
                          menu: open its Mortis Trials, select the highest unlocked danger and press
                          Play. Needs --stop-at hub_mission, --mission-end quit or complete and
                          FullSoloOffline; not with another hub mission start
+  --horde-first-wave     with --horde-mission, quit once the first Mortis Trials wave starts.
+                         Needs --mission-end quit
   --expedition-mission   start each hub mission from the expedition terminal instead of SoloPlay's
                          menu: select an unlocked node with a mission on the highest unlocked danger
                          page and press Play; --mission-end complete ends it as an extraction. Needs
@@ -178,7 +187,9 @@ soloplay_mode=normal
 board_page=""
 board_category=""
 board_campaign=""
+board_map=""
 horde_mission=false
+horde_first_wave=false
 expedition_mission=false
 havoc_reward=false
 exchange_offers=false
@@ -186,6 +197,7 @@ kill_enemies=false
 side_pickups=false
 contract_reroll=""
 create_operative=""
+import_choices=""
 missions=1
 extra_keys=()
 mods=""
@@ -206,8 +218,8 @@ while [[ $# -gt 0 ]]; do
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
 		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
 		--board-circumstance | --soloplay-mode | --board-page | --board-category | --kill-enemies | --side-pickups | \
-		--board-campaign | --horde-mission | --expedition-mission | --havoc-reward | --exchange-offers | \
-		--set) plan_options+=("$1") ;;&
+		--board-campaign | --board-map | --horde-mission | --horde-first-wave | --expedition-mission | \
+		--havoc-reward | --exchange-offers | --import-choices | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -226,6 +238,12 @@ while [[ $# -gt 0 ]]; do
 	--contract-reroll) contract_reroll="$2"; shift 2 ;;
 	--buy-cosmetic) buy_cosmetic=true; shift ;;
 	--create-operative) create_operative="$2"; shift 2 ;;
+	--import-choices)
+		[[ "${2:-}" =~ ^(import|keep)(,(import|keep))*$ ]] ||
+			die "--import-choices takes a comma-separated list of import or keep"
+		import_choices="$2"
+		shift 2
+		;;
 	--missions) missions="$2"; shift 2 ;;
 	--board-mission) board_mission=true; shift ;;
 	--havoc-mission) havoc_mission=true; shift ;;
@@ -234,7 +252,14 @@ while [[ $# -gt 0 ]]; do
 	--board-page) board_page="$2"; shift 2 ;;
 	--board-category) board_category="$2"; shift 2 ;;
 	--board-campaign) board_campaign="$2"; shift 2 ;;
+	--board-map)
+		[[ "${2:-}" =~ ^[a-z0-9_]+$ ]] ||
+			die "--board-map takes a map ID with lowercase letters, digits and underscores"
+		board_map="$2"
+		shift 2
+		;;
 	--horde-mission) horde_mission=true; shift ;;
+	--horde-first-wave) horde_first_wave=true; shift ;;
 	--expedition-mission) expedition_mission=true; shift ;;
 	--havoc-reward) havoc_reward=true; shift ;;
 	--exchange-offers) exchange_offers=true; shift ;;
@@ -259,8 +284,14 @@ fi
 [[ "$duration" =~ ^[0-9]+$ ]] || die "--duration takes whole seconds"
 [[ "$stop_at" == main_menu || "$stop_at" == mission || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
 	die "--stop-at takes main_menu, mission, hub or hub_mission"
-[[ "$mission_end" == quit || "$mission_end" == complete || "$mission_end" == run_through ]] ||
-	die "--mission-end takes quit, complete or run_through"
+if [[ -n "$import_choices" ]]; then
+	[[ "$stop_at" == main_menu ]] || die "--import-choices needs --stop-at main_menu"
+	[[ -z "$create_operative" ]] || die "--import-choices excludes --create-operative"
+	[[ -z "$buy_offer" ]] || die "--import-choices excludes --buy-offer"
+	[[ -z "$select_archetype" ]] || die "--import-choices excludes --select-archetype"
+fi
+[[ "$mission_end" == quit || "$mission_end" == complete || "$mission_end" == run_through || "$mission_end" == opening ]] ||
+	die "--mission-end takes quit, complete, run_through or opening"
 [[ "$after_end" == quit || "$after_end" == main_menu || "$after_end" == hub ]] ||
 	die "--after-end takes quit, main_menu or hub"
 [[ "$after_end" != hub || "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
@@ -268,7 +299,8 @@ fi
 [[ -z "$select_archetype" || "$select_archetype" =~ ^($ARCHETYPES)(:[1-9][0-9]*)?$ ]] ||
 	die "--select-archetype takes ARCHETYPE or ARCHETYPE:K (${ARCHETYPES//|/, }; K from 1)"
 [[ "$missions" =~ ^[1-9][0-9]*$ ]] || die "--missions takes a number from 1"
-[[ "$missions" == 1 || ("$stop_at" == hub_mission && "$after_end" == hub && "$mission_end" != quit) ]] ||
+[[ "$missions" == 1 ||
+	("$stop_at" == hub_mission && "$after_end" == hub && ("$mission_end" == complete || "$mission_end" == run_through)) ]] ||
 	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"
 [[ -z "$buy_offer" || "$buy_offer" == credits || "$buy_offer" == armoury || "$buy_offer" == marks ]] ||
 	die "--buy-offer takes credits, armoury or marks"
@@ -318,6 +350,13 @@ starts=()
 [[ "$expedition_mission" == false ]] || starts+=(--expedition-mission)
 [[ ${#starts[@]} == 0 || "$stop_at" == hub_mission ]] || die "${starts[0]} needs --stop-at hub_mission"
 [[ ${#starts[@]} -lt 2 ]] || die "${starts[0]} and ${starts[1]} exclude each other"
+if [[ "$mission_end" == opening ]]; then
+	[[ "$havoc_mission" == true || "$expedition_mission" == true ]] ||
+		die "--mission-end opening needs --havoc-mission or --expedition-mission"
+	[[ "$after_end" == quit ]] || die "--mission-end opening needs --after-end quit"
+fi
+[[ "$horde_first_wave" == false || "$horde_mission" == true ]] || die "--horde-first-wave needs --horde-mission"
+[[ "$horde_first_wave" == false || "$mission_end" == quit ]] || die "--horde-first-wave needs --mission-end quit"
 # A Mortis Trial ends with its waves and an expedition builds its levels as it goes: no main path to run through.
 [[ "$horde_mission" == false || "$mission_end" != run_through ]] ||
 	die "--horde-mission needs --mission-end quit or complete"
@@ -328,6 +367,7 @@ starts=()
 [[ -z "$board_campaign" || "$board_mission" == true ]] || die "--board-campaign needs --board-mission"
 [[ -z "$board_campaign" || (-z "$board_category" && "$board_circumstance" == false) ]] ||
 	die "--board-campaign picks a story mission; drop --board-category and --board-circumstance"
+[[ -z "$board_map" || -n "$board_campaign" ]] || die "--board-map needs --board-campaign"
 [[ "$board_circumstance" == false || "$board_mission" == true ]] || die "--board-circumstance needs --board-mission"
 [[ -z "$board_page" || "$board_page" =~ ^(uprising|malice|heresy|damnation|auric|highest)$ ]] ||
 	die "--board-page takes uprising, malice, heresy, damnation, auric or highest"
@@ -503,6 +543,7 @@ else
 		[[ -z "$contract_reroll" ]] || printf 'contract_reroll=%s\n' "$contract_reroll"
 		printf 'buy_cosmetic=%s\n' "$buy_cosmetic"
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
+		[[ -z "$import_choices" ]] || printf 'import_choices=%s\n' "$import_choices"
 		printf 'missions=%s\n' "$missions"
 		printf 'board_mission=%s\n' "$board_mission"
 		printf 'havoc_mission=%s\n' "$havoc_mission"
@@ -511,7 +552,9 @@ else
 		[[ -z "$board_page" ]] || printf 'board_page=%s\n' "$board_page"
 		[[ -z "$board_category" ]] || printf 'board_category=%s\n' "$board_category"
 		[[ -z "$board_campaign" ]] || printf 'board_campaign=%s\n' "$board_campaign"
+		[[ -z "$board_map" ]] || printf 'board_map=%s\n' "$board_map"
 		printf 'horde_mission=%s\n' "$horde_mission"
+		printf 'horde_first_wave=%s\n' "$horde_first_wave"
 		printf 'expedition_mission=%s\n' "$expedition_mission"
 		printf 'havoc_reward=%s\n' "$havoc_reward"
 		printf 'exchange_offers=%s\n' "$exchange_offers"

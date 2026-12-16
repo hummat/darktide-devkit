@@ -502,6 +502,9 @@ describe("autopilot", function()
 				is_side_mission = function()
 					return definition.side == true
 				end,
+				use_hud = function()
+					return definition.hidden ~= true
+				end,
 				synchronizer_extension = function()
 					return definition.stages and {} or nil
 				end,
@@ -522,13 +525,25 @@ describe("autopilot", function()
 			return self.active[name]
 		end
 		function system:end_mission_objective(name)
-			self.active[name] = nil
+			local objective = self.active[name]
+			if objective then
+				-- The game deletes the objective, so its methods cannot be called after this.
+				objective.name, objective.is_side_mission, objective.use_hud = nil, nil, nil
+				self.active[name] = nil
+			end
 		end
 		function system:active_objective(name)
 			return self.active[name]
 		end
 		function system:is_current_active_objective(name)
 			return self.active[name] ~= nil
+		end
+		function system:active_objectives()
+			local objectives = {}
+			for _, objective in pairs(self.active) do
+				objectives[objective] = false
+			end
+			return objectives
 		end
 		return system
 	end
@@ -1126,6 +1141,11 @@ describe("autopilot", function()
 			end,
 		},
 		ui = {
+			_ui_constant_elements = {
+				element = function(_, name)
+					return scene[name]
+				end,
+			},
 			view_active = function(_, name)
 				return views[name] == true
 			end,
@@ -1230,7 +1250,15 @@ describe("autopilot", function()
 			end,
 		},
 		state = {
+			cinematic = {
+				is_playing = function()
+					return false
+				end,
+			},
 			game_mode = {
+				game_mode = function()
+					return scene.mode
+				end,
 				game_mode_name = function()
 					return game_mode_name
 				end,
@@ -1793,6 +1821,61 @@ describe("autopilot", function()
 		assert.is_true(
 			eula.accepted == 1 and count(events, "event_state_title_continue") == 0,
 			"EULA accepted twice or continued"
+		)
+	end)
+
+	it("answers only the shown offline import popups in order", function()
+		local plan = "stop_at=main_menu\nimport_choices=import,keep"
+		rawset(_G, "FULLSOLO_OFFLINE", nil)
+		load(plan)
+		views.main_menu_view = true
+		run(1)
+		rawset(_G, "FULLSOLO_OFFLINE", true)
+		assert.is_true(
+			has_echo("autopilot: quitting (failed: import_choices needs FullSoloOffline (it changes the account))")
+		)
+
+		load(plan)
+		views.main_menu_view = true
+		local answers = {}
+		local function button(answer)
+			return {
+				content = {
+					hotspot = {},
+					callback = function()
+						answers[#answers + 1] = answer
+					end,
+				},
+			}
+		end
+		local popup = {
+			data = {
+				title_text_unlocalized = "Other warning",
+				options = { { text = "Import" }, { text = "Keep offline" } },
+			},
+		}
+		scene.ConstantElementPopupHandler = {
+			_content_widgets = { button("import"), button("keep") },
+			active_popup = function()
+				return popup
+			end,
+			trigger_widget_callback = function(_, widget)
+				widget.content.callback()
+				popup.closing = true
+			end,
+		}
+		run(8)
+		assert.is_true(#answers == 0 and quits == 0, "unrelated warning consumed a choice or the run quit")
+		popup.data.title_text_unlocalized = "Import Test's online progress?"
+		run(3)
+		assert.is_true(table.concat(answers, ",") == "import" and quits == 0, "operative popup answered twice")
+		popup.closing = false
+		popup.data.title_text_unlocalized = "Import your account's online changes?"
+		run(2)
+		assert.is_true(
+			table.concat(answers, ",") == "import,keep"
+				and has_echo("autopilot: quitting (offline import choices answered)"),
+			"account popup not declined after the operative was accepted"
 		)
 	end)
 
@@ -3355,7 +3438,7 @@ describe("autopilot", function()
 			-- havoc_mission: at level 30 the Havoc terminal opens as its hub interaction does; once its order
 			-- fetch put it in state "key" with the play view active, Play is pressed only when the view enables
 			-- it, and the run goes on with the mission once the terminal closed.
-			to_board("stop_at=hub_mission\nhavoc_mission=true\nduration_s=30\nmission_end=complete\ntimeout_s=2000", 30)
+			to_board("stop_at=hub_mission\nhavoc_mission=true\nduration_s=90\nmission_end=opening\ntimeout_s=2000", 30)
 			local terminal = scene.havoc
 			local play = terminal.play
 			assert.is_true(
@@ -3386,6 +3469,26 @@ describe("autopilot", function()
 					and solo_play_starts == 0
 					and #scene.board.selected == 0,
 				"mission from the Havoc terminal not detected, or another start path ran"
+			)
+			objective_system.definitions = { bonus = { side = true }, penance = { hidden = true }, main = {} }
+			objective_system:start_mission_objective("bonus")
+			objective_system:start_mission_objective("penance")
+			objective_system:start_mission_objective("main")
+			run(21)
+			objective_system:end_mission_objective("bonus", 0)
+			objective_system:end_mission_objective("penance", 0)
+			run(35)
+			assert.is_true(
+				quits == 0 and objective_system:active_objective("main") ~= nil,
+				"a side or hidden objective passed the smoke test, or a stalled objective was pushed"
+			)
+			objective_system:end_mission_objective("main", 0)
+			run(1)
+			assert.is_true(
+				quits == 1
+					and completions == 0
+					and has_echo("autopilot: quitting (Havoc main objective completed (main))"),
+				"Havoc did not wait for the game's own main objective completion"
 			)
 
 			-- A terminal without an order (no_key, off_cadence) fails at once; Play kept disabled fails with
@@ -3477,11 +3580,11 @@ describe("autopilot", function()
 	-- The mission the hub terminal started loads; it runs as a mission of that game mode. The first
 	-- second ends the hub phase the terminal's close left, the next detects the mission, which then
 	-- settles 20 s and runs duration_s=30 before it completes.
-	local function into_mission(mode)
+	local function into_mission(mode, seconds)
 		mod.on_game_state_changed("exit", "GameplayStateRun")
 		mod.on_game_state_changed("enter", "StateLoading")
 		game_mode_name, player_unit = mode, {}
-		run(52)
+		run(seconds or 52)
 	end
 
 	local function refused(plan, refusal)
@@ -3489,6 +3592,54 @@ describe("autopilot", function()
 		run(1)
 		return quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")")
 	end
+
+	it("does not pass the Mortis smoke on a card press or portal entry alone", function()
+		local family, waves
+		local context = {
+			is_choice = true,
+			is_buff_family = true,
+			buffs = { { buff_name = "family_a" }, { buff_name = "family_b" }, { buff_name = "family_c" } },
+		}
+		load("stop_at=hub_mission\nhorde_mission=true\nhorde_first_wave=true\nduration_s=30")
+		scene.ConstantElementMissionBuffs = {
+			_context = context,
+			_buff_widgets = { { content = { hotspot = {} } } },
+			using_input = function()
+				return not context.buff_chosen
+			end,
+			_handle_choice_resolution = function(_, index)
+				context.buff_chosen = index
+			end,
+		}
+		scene.mode = {
+			_mission_buffs_manager = {
+				get_buff_family_selected_by_player = function()
+					return family
+				end,
+			},
+			is_wave_in_progress = function()
+				return false
+			end,
+			get_total_waves_completed = function()
+				return waves or 0
+			end,
+			get_current_wave = function()
+				return waves or 0
+			end,
+		}
+		game_mode_name, player_unit = "survival", {}
+		run(2)
+		assert.is_true(context.buff_chosen == 1 and quits == 0)
+		family, scene.mode._current_island = "family_a", "island"
+		run(2)
+		assert.is_true(quits == 0 and completions == 0, "entering the island passed or forced the wave")
+		waves = 1
+		run(1)
+		assert.is_true(
+			has_echo("autopilot: quitting (Mortis Trial first wave completed)") and completions == 0,
+			"the engine count did not pass the first-wave smoke"
+		)
+	end)
 
 	-- horde_mission: the Psykhanium terminal opens as its hub interaction does, its Mortis Trials option
 	-- is pressed, the highest enabled danger selected once the trials view showed them, the private
@@ -3790,6 +3941,34 @@ describe("autopilot", function()
 			"expedition from the terminal not completed as an extraction"
 		)
 
+		enter =
+			to_hub("stop_at=hub_mission\nexpedition_mission=true\nduration_s=30\nmission_end=opening\ntimeout_s=2000")
+		view = expedition()
+		view.fetched, view.anim, view.can = true, true, true
+		local loot = 0
+		scene.mode = {
+			get_loot_handler = function()
+				return {
+					collected_team_loot_by_type = function(_, kind)
+						return kind == "small" and loot or 0
+					end,
+				}
+			end,
+		}
+		pickup_system = new_pickup_system({ "small_clip", "expedition_loot_small_tier_1" })
+		local remnant = pickup_system._spawned_pickups[2]
+		remnant.interactee = new_interactee("expeditions_loot")
+		enter(18)
+		run(3)
+		into_mission("expedition", 26)
+		assert.is_true(scene.stopped_target == remnant and quits == 0, "pickup input alone passed the Expedition check")
+		loot = 5
+		run(1)
+		assert.is_true(
+			quits == 1 and completions == 0 and has_echo("autopilot: quitting (Expedition Tech Remnants collected (5))"),
+			"Expedition did not wait for the game's own loot total"
+		)
+
 		-- No unlocked node with a mission at an unlocked danger: a failure at once.
 		enter = to_hub("stop_at=hub_mission\nexpedition_mission=true\ntimeout_s=2000")
 		view = expedition()
@@ -3966,6 +4145,25 @@ describe("autopilot", function()
 						.. "on the board page after 30 s)"
 				),
 			"campaign without an unlocked mission not a failure"
+		)
+
+		local plan =
+			"stop_at=hub_mission\nboard_mission=true\nboard_campaign=no-mans-land\nboard_map=nml_c\nhorde_first_wave=false"
+		enter = to_hub(plan)
+		board = campaign_board()
+		board._has_synced_missions_data = true
+		enter(18)
+		run(5)
+		assert.same({ "s6" }, board.selected, "first eligible mission took precedence over the requested map")
+
+		enter = to_hub(plan)
+		board = campaign_board()
+		board._has_synced_missions_data, board.list.page.nml_c.locked = true, true
+		enter(18)
+		run(40)
+		assert.same({}, board.selected, "the locked requested map fell back to an earlier mission")
+		assert.is_true(
+			has_echo("autopilot: quitting (failed: board_mission: story mission nml_c missing or locked after 30 s)")
 		)
 	end)
 

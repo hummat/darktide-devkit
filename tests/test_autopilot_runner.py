@@ -38,7 +38,33 @@ class RunnerOptionTest(unittest.TestCase):
         self.assertIn("before --buy-offer could buy there", stderr)
 
     def test_with_manual(self):
-        self.assertIn("--manual writes no plan", self.refused("--manual", "--create-operative", "zealot"))
+        for args in (
+            ("--create-operative", "zealot"),
+            ("--board-map", "km_enforcer_twins"),
+            ("--horde-first-wave",),
+            ("--import-choices", "import,keep"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn("--manual writes no plan", self.refused("--manual", *args))
+
+    def test_import_choice_list(self):
+        for args in ((), ("",), ("import,keep,",), ("import,,keep",), ("import,skip",)):
+            with self.subTest(args=args):
+                stderr = self.refused("--stop-at", "main_menu", "--import-choices", *args)
+                self.assertIn("--import-choices takes a comma-separated list", stderr)
+
+    def test_import_choices_need_main_menu(self):
+        self.assertIn("--import-choices needs --stop-at main_menu", self.refused("--import-choices", "keep"))
+
+    def test_import_choices_exclude_main_menu_actions(self):
+        for flag, value in (
+            ("--create-operative", "zealot"),
+            ("--buy-offer", "credits"),
+            ("--select-archetype", "veteran"),
+        ):
+            with self.subTest(flag=flag):
+                stderr = self.refused("--stop-at", "main_menu", "--import-choices", "import,keep", flag, value)
+                self.assertIn(f"--import-choices excludes {flag}", stderr)
 
     def test_after_end_hub_without_mission(self):
         stderr = self.refused("--stop-at", "hub", "--after-end", "hub")
@@ -181,6 +207,26 @@ class RunnerOptionTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertIn(message, self.refused(*args))
 
+    def test_opening_requires_a_havoc_or_expedition_terminal_start_and_quit(self):
+        for args, message in (
+            ((), "--mission-end opening needs --havoc-mission or --expedition-mission"),
+            (
+                ("--stop-at", "hub_mission", "--havoc-mission", "--after-end", "hub"),
+                "--mission-end opening needs --after-end quit",
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(message, self.refused("--mission-end", "opening", *args))
+
+    def test_horde_first_wave(self):
+        self.assertIn("--horde-first-wave needs --horde-mission", self.refused("--horde-first-wave"))
+        for mission_end in ("complete", "run_through"):
+            with self.subTest(mission_end=mission_end):
+                stderr = self.refused(
+                    "--stop-at", "hub_mission", "--horde-mission", "--horde-first-wave", "--mission-end", mission_end
+                )
+                self.assertIn("--horde-first-wave needs --mission-end quit", stderr)
+
     def test_board_campaign(self):
         for args, message in (
             (("--board-campaign", "spillway"), "--board-campaign needs --board-mission"),
@@ -196,6 +242,15 @@ class RunnerOptionTest(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.assertIn(message, self.refused("--stop-at", "hub_mission", *args))
+
+    def test_board_map(self):
+        board = ("--stop-at", "hub_mission", "--board-mission")
+        stderr = self.refused(*board, "--board-map", "km_enforcer_twins")
+        self.assertIn("--board-map needs --board-campaign", stderr)
+        for args in ((), ("",), ("Orthus Offensive",)):
+            with self.subTest(args=args):
+                stderr = self.refused(*board, "--board-campaign", "player-journey", "--board-map", *args)
+                self.assertIn("--board-map takes a map ID", stderr)
 
     def test_hub_checks_outside_the_hub(self):
         for flag in ("--havoc-reward", "--exchange-offers"):
@@ -248,14 +303,18 @@ class PlanTest(unittest.TestCase):
             "complete",
             "--board-mission",
             "--board-campaign",
-            "no-mans-land",
+            "player-journey",
+            "--board-map",
+            "km_enforcer_twins",
             "--havoc-reward",
             "--exchange-offers",
         )
         for line in (
             "board_mission=true",
-            "board_campaign=no-mans-land",
+            "board_campaign=player-journey",
+            "board_map=km_enforcer_twins",
             "horde_mission=false",
+            "horde_first_wave=false",
             "expedition_mission=false",
             "havoc_reward=true",
             "exchange_offers=true",
@@ -268,6 +327,14 @@ class PlanTest(unittest.TestCase):
         ):
             with self.subTest(flag=flag):
                 self.assertIn(line, self.plan("--stop-at", "hub_mission", "--mission-end", "complete", flag))
+
+    def test_horde_first_wave_key(self):
+        lines = self.plan("--stop-at", "hub_mission", "--horde-mission", "--horde-first-wave")
+        self.assertIn("horde_first_wave=true", lines)
+
+    def test_import_choices_key(self):
+        lines = self.plan("--stop-at", "main_menu", "--import-choices", "import,keep")
+        self.assertIn("import_choices=import,keep", lines)
 
 
 class LogEndTest(unittest.TestCase):
