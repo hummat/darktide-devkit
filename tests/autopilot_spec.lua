@@ -151,10 +151,12 @@ describe("autopilot", function()
 	-- buy_cosmetic: the cosmetics vendor (background view, whose two option buttons open its tab view
 	-- on the character and on the weapon cosmetics store), the offers of each store, gear ids the tabs
 	-- call owned, skin restrictions by master id, and the skin and trinket applications in order.
-	-- board_mission: the mission board view (nil until the test builds it).
+	-- board_mission: the mission board view (nil until the test builds it). ui: other view instances by
+	-- name, returned while the view is active.
 	local scene
 	resets[#resets + 1] = function()
 		scene = {
+			ui = {},
 			interactees = {},
 			zone = nil,
 			used = {},
@@ -1131,6 +1133,9 @@ describe("autopilot", function()
 				return scene.popups
 			end,
 			view_instance = function(_, name)
+				if views[name] and scene.ui[name] ~= nil then
+					return scene.ui[name]
+				end
 				if name == "main_menu_view" then
 					return menu_view
 				end
@@ -1229,8 +1234,10 @@ describe("autopilot", function()
 				game_mode_name = function()
 					return game_mode_name
 				end,
-				complete_game_mode = function()
+				-- GameModeManager.complete_game_mode(reason): counted, the reason kept.
+				complete_game_mode = function(_, reason)
 					completions = completions + 1
+					scene.completion_reason = reason
 				end,
 				end_conditions_met = function()
 					return end_conditions
@@ -1644,7 +1651,8 @@ describe("autopilot", function()
 					.. "equip_bought=false, buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"plan loaded line wrong"
 		)
@@ -1661,7 +1669,8 @@ describe("autopilot", function()
 					.. "equip_bought=false, buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"hub or run_through not parsed"
 		)
@@ -1673,7 +1682,8 @@ describe("autopilot", function()
 				"invulnerable=false, select_archetype=veteran:2, equip_bought=false, buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"select_archetype not parsed"
 		)
@@ -1690,7 +1700,8 @@ describe("autopilot", function()
 				"invulnerable=false, equip_bought=false, buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, create_operative=ogryn, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"create_operative not parsed"
 		)
@@ -2834,14 +2845,17 @@ describe("autopilot", function()
 		assert.is_true(
 			has_echo("autopilot: mission started")
 				and completions == 1
-				and has_echo("autopilot: completing the mission"),
-			"expedition not run as a mission"
+				and has_echo("autopilot: completing the mission as an extraction")
+				and scene.completion_reason == "extracted",
+			"expedition not completed as an extraction"
 		)
 		-- Refusals: the board and the terminal start their own missions, only the main menu and the hub
 		-- start one, and an expedition has no single main path to run through.
 		for plan, refusal in pairs({
 			["stop_at=hub_mission\nsoloplay_mode=expedition\nboard_mission=true"] = "soloplay_mode=expedition starts through "
-				.. "SoloPlay; not with board_mission or havoc_mission",
+				.. "SoloPlay; not with board_mission",
+			["stop_at=hub_mission\nsoloplay_mode=expedition\nexpedition_mission=true"] = "soloplay_mode=expedition starts "
+				.. "through SoloPlay; not with expedition_mission",
 			["stop_at=hub\nsoloplay_mode=expedition"] = "soloplay_mode=expedition needs stop_at=mission or hub_mission",
 			["soloplay_mode=expedition\nmission_end=run_through"] = "soloplay_mode=expedition"
 				.. " needs mission_end quit or complete",
@@ -3439,6 +3453,685 @@ describe("autopilot", function()
 		end
 	end)
 
+	-- From the main menu into the hub, where the hub checks run with the views the test put in scene.ui.
+	local function to_hub(plan, level)
+		load(plan)
+		journey_ready = true
+		blocked = {
+			omnissiah = "loc_narrative_unknown_lock_reason",
+			requisitorium = "loc_narrative_unknown_lock_reason",
+			commissary = "loc_narrative_unknown_lock_reason",
+		}
+		scene.level = level
+		return function(seconds)
+			views.main_menu_view = true
+			run(6)
+			for _, state in ipairs({ "StateLoading", "StateGameplay", "GameplayStateInit", "GameplayStateRun" }) do
+				mod.on_game_state_changed("enter", state)
+			end
+			views.main_menu_view, game_mode_name, player_unit = false, "hub", {}
+			run(seconds)
+		end
+	end
+
+	-- The mission the hub terminal started loads; it runs as a mission of that game mode. The first
+	-- second ends the hub phase the terminal's close left, the next detects the mission, which then
+	-- settles 20 s and runs duration_s=30 before it completes.
+	local function into_mission(mode)
+		mod.on_game_state_changed("exit", "GameplayStateRun")
+		mod.on_game_state_changed("enter", "StateLoading")
+		game_mode_name, player_unit = mode, {}
+		run(52)
+	end
+
+	local function refused(plan, refusal)
+		load(plan .. "\ntimeout_s=2000")
+		run(1)
+		return quits == 1 and has_echo("autopilot: quitting (failed: " .. refusal .. ")")
+	end
+
+	-- horde_mission: the Psykhanium terminal opens as its hub interaction does, its Mortis Trials option
+	-- is pressed, the highest enabled danger selected once the trials view showed them, the private
+	-- game switched off for the start and restored in the board save, Play pressed only once the view
+	-- allows it, and the trial then runs and wins as a mission (no extraction reason).
+	it("horde_mission starts the highest unlocked Mortis Trial from the Psykhanium terminal", function()
+		local function horde(locked)
+			local function option(disabled)
+				return { content = { hotspot = { disabled = disabled } } }
+			end
+			local play = {
+				_initialized = false,
+				_private_match = true,
+				_mission_board_save_data = { private_matchmaking = true },
+				_party_manager = {
+					num_other_members = function()
+						return 0
+					end,
+				},
+				_info_text = "loc_mission_board_cannot_private_match",
+				can_start_mission = false,
+				starts = 0,
+				selected = {},
+				_missions = {
+					{ id = "h1", map = "horde_a", challenge = 2, resistance = 2 },
+					{ id = "h2", map = "horde_a", challenge = 3, resistance = 3, credits = 150, xp = 300 },
+					{ id = "h3", map = "horde_a", challenge = 4, resistance = 4 },
+				},
+				options = { option(false), option(false), option(true) },
+				_set_selected_option = function(self, index)
+					self.selected[#self.selected + 1] = index
+					self._selected_mission = self._missions[index]
+				end,
+				_callback_toggle_private_matchmaking = function(self)
+					self._private_match = not self._private_match
+					self._mission_board_save_data.private_matchmaking = self._private_match
+				end,
+				_cb_on_mission_start = function(self)
+					self.starts = self.starts + 1
+					self.started_private = self._private_match
+					views.training_grounds_view, views.horde_play_view = false, false
+				end,
+			}
+			-- The option button: a press only while unlocked (training_grounds_view_definitions.lua:834-853).
+			local content = { hotspot = {}, level_requirement_met = not locked }
+			if not locked then
+				content.hotspot.pressed_callback = function()
+					views.horde_play_view = true
+				end
+			end
+			scene.ui.training_grounds_view = { _button_widgets = { { content = content } } }
+			scene.ui.horde_play_view = play
+			return play
+		end
+
+		local enter =
+			to_hub("stop_at=hub_mission\nhorde_mission=true\nduration_s=30\nmission_end=complete\ntimeout_s=2000")
+		local play = horde(false)
+		enter(18)
+		run(2)
+		assert.is_true(
+			has_echo("autopilot: opening the psykhanium terminal")
+				and opened[#opened].name == "training_grounds_view"
+				and opened[#opened].context.hub_interaction == true
+				and has_echo("autopilot: horde: opening the Mortis Trials")
+				and solo_play_starts == 0
+				and quits == 0,
+			"horde_mission did not open the Mortis Trials after the hub checks"
+		)
+		assert.is_true(#play.selected == 0, "trial selected before the trials view showed its trials")
+		play._initialized, play._option_widgets = true, play.options
+		run(1)
+		assert.is_true(
+			table.concat(play.selected, ",") == "2"
+				and play._private_match == false
+				and has_echo("autopilot: horde: selected trial 2 of 3"),
+			"horde_mission did not select the highest enabled danger with the private game off"
+		)
+		run(2)
+		assert.is_true(play.starts == 0, "Play pressed while the trials view kept it locked")
+		play.can_start_mission = true
+		run(1)
+		assert.is_true(
+			play.starts == 1
+				and play.started_private == false
+				and play._mission_board_save_data.private_matchmaking == true
+				and has_echo(
+					"autopilot: horde mission started (map=horde_a challenge=3 resistance=3 circumstance=nil "
+						.. "credits=150 xp=300)"
+				),
+			"Mortis Trial not started, or the private-game setting not restored"
+		)
+		into_mission("survival")
+		assert.is_true(
+			has_echo("autopilot: mission started")
+				and completions == 1
+				and scene.completion_reason == nil
+				and not has_echo("as an extraction")
+				and solo_play_starts == 0,
+			"Mortis Trial not completed as a mission"
+		)
+
+		-- A locked option fails at once; Play kept locked fails with the view's reason after 30 s.
+		enter = to_hub("stop_at=hub_mission\nhorde_mission=true\ntimeout_s=2000")
+		horde(true)
+		enter(18)
+		run(2)
+		assert.is_true(
+			quits == 1
+				and has_echo(
+					"autopilot: quitting (failed: horde_mission: Mortis Trials are locked for the operative "
+						.. "(the player journey has not unlocked them))"
+				),
+			"locked Mortis Trials not a failure"
+		)
+		enter = to_hub("stop_at=hub_mission\nhorde_mission=true\ntimeout_s=2000")
+		play = horde(false)
+		play._initialized, play._option_widgets = true, play.options
+		enter(18)
+		run(40)
+		assert.is_true(
+			quits == 1
+				and play.starts == 0
+				and play._mission_board_save_data.private_matchmaking == true
+				and has_echo(
+					"autopilot: quitting (failed: horde_mission: Play stayed locked "
+						.. "(loc_mission_board_cannot_private_match) after 30 s)"
+				),
+			"locked trial Play not a failure"
+		)
+
+		-- Online the trials view's Play matchmakes.
+		rawset(_G, "FULLSOLO_OFFLINE", nil)
+		enter = to_hub("stop_at=hub_mission\nhorde_mission=true\ntimeout_s=2000")
+		horde(false)
+		enter(18)
+		rawset(_G, "FULLSOLO_OFFLINE", true)
+		assert.is_true(
+			quits == 1
+				and has_echo(
+					"autopilot: quitting (failed: horde_mission needs FullSoloOffline (online its Play matchmakes))"
+				)
+				and opened[#opened].name ~= "training_grounds_view",
+			"horde_mission ran without FullSoloOffline"
+		)
+	end)
+
+	-- expedition_mission: the expedition terminal opens; once it fetched its nodes and their enter
+	-- animation finished, the highest unlocked danger page with an unlocked node that has a mission of
+	-- that danger is turned to (a locked node and the quickplay button are passed over), the node
+	-- selected, the private game switched off and restored in the save, Play pressed once allowed, and
+	-- the expedition completes as an extraction.
+	it("expedition_mission starts a node mission from the expedition terminal", function()
+		local function expedition()
+			local view = {
+				fetched = false,
+				anim = false,
+				can = false,
+				starts = 0,
+				_page_index = 1,
+				_current_match_visibility = "private",
+				_info_text = "loc_mission_board_cannot_private_match",
+				save_data = { private_match = true },
+				_party_manager = {
+					num_other_members = function()
+						return 0
+					end,
+				},
+				_page_settings = {
+					{ name = "malice", is_unlocked = true, filter = { challenge = 2, resistance = 2 } },
+					{ name = "heresy", is_unlocked = true, filter = { challenge = 3, resistance = 3 } },
+					{ name = "damnation", is_unlocked = false, filter = { challenge = 4, resistance = 4 } },
+				},
+				_selectables = {
+					{
+						id = "n1",
+						unlock_status = "locked",
+						missions = { { id = "e0", challenge = 3, resistance = 3 } },
+					},
+					{
+						id = "n2",
+						unlock_status = "unlocked",
+						missions = { { id = "e1", map = "exp_a", challenge = 2, resistance = 2 } },
+					},
+					{
+						id = "n3",
+						unlock_status = "unlocked",
+						missions = {
+							{ id = "e2", map = "exp_b", challenge = 3, resistance = 3, credits = 700, xp = 1200 },
+							{ id = "e3", map = "exp_b", challenge = 4, resistance = 4 },
+						},
+					},
+					{ id = "quickplay_button", unlock_status = "unlocked" },
+				},
+				get_has_fetched = function(self)
+					return self.fetched
+				end,
+				node_enter_anim_finished = function(self)
+					return self.anim
+				end,
+				_is_quickplay_button = function(_, node)
+					return node ~= nil and node.id == "quickplay_button"
+				end,
+				_find_mission_of_difficulty = function(_, missions, challenge, resistance)
+					for _, mission in ipairs(missions or {}) do
+						if mission.challenge == challenge and mission.resistance == resistance then
+							return mission
+						end
+					end
+					return nil
+				end,
+				-- request_page_at turns only to an unlocked page (expedition_view.lua:1182-1190).
+				request_page_at = function(self, index)
+					if self._page_settings[index].is_unlocked then
+						self._page_index = index
+					end
+				end,
+				_set_hovered = function(self, node)
+					self.hovered = node
+				end,
+				_set_selection = function(self, node)
+					self.selection = node
+				end,
+				get_selection = function(self)
+					return self.selection
+				end,
+				get_selected_mission_data = function(self)
+					local filter = self._page_settings[self._page_index].filter
+					return self:_find_mission_of_difficulty(
+						self.selection and self.selection.missions,
+						filter.challenge,
+						filter.resistance
+					)
+				end,
+				get_can_start_mission = function(self)
+					return self.can, "warning", self._info_text
+				end,
+				cb_toggle_private_match = function(self)
+					self._current_match_visibility = "public"
+					self.save_data.private_match = false
+				end,
+				cb_start_selected_mission = function(self)
+					self.starts = self.starts + 1
+					self.started_private = self._current_match_visibility == "private"
+					self.started_mission = self:get_selected_mission_data()
+					views.expedition_view = false
+				end,
+			}
+			scene.ui.expedition_view = view
+			return view
+		end
+
+		local enter =
+			to_hub("stop_at=hub_mission\nexpedition_mission=true\nduration_s=30\nmission_end=complete\ntimeout_s=2000")
+		local view = expedition()
+		enter(18)
+		assert.is_true(
+			has_echo("autopilot: opening the expedition terminal")
+				and opened[#opened].name == "expedition_view"
+				and opened[#opened].context.hub_interaction == true
+				and solo_play_starts == 0
+				and quits == 0,
+			"expedition_mission did not open the expedition terminal after the hub checks"
+		)
+		view.fetched = true
+		run(2)
+		assert.is_true(view.selection == nil, "node selected before the nodes' enter animation finished")
+		view.anim = true
+		run(2)
+		assert.is_true(
+			view.selection == view._selectables[3]
+				and view.hovered == view._selectables[3]
+				and view._page_index == 2
+				and view._current_match_visibility == "public"
+				and has_echo("autopilot: expedition: selected node n3 on page heresy"),
+			"expedition_mission did not select the highest unlocked danger's node with the private game off"
+		)
+		run(2)
+		assert.is_true(view.starts == 0, "Play pressed while the terminal kept it locked")
+		view.can = true
+		run(1)
+		assert.is_true(
+			view.starts == 1
+				and view.started_private == false
+				and view.started_mission.id == "e2"
+				and view.save_data.private_match == true
+				and has_echo(
+					"autopilot: expedition mission started (node=n3 map=exp_b challenge=3 resistance=3 "
+						.. "credits=700 xp=1200)"
+				),
+			"expedition node mission not started, or the private-game setting not restored"
+		)
+		into_mission("expedition")
+		assert.is_true(
+			has_echo("autopilot: mission started")
+				and completions == 1
+				and scene.completion_reason == "extracted"
+				and has_echo("autopilot: completing the mission as an extraction"),
+			"expedition from the terminal not completed as an extraction"
+		)
+
+		-- No unlocked node with a mission at an unlocked danger: a failure at once.
+		enter = to_hub("stop_at=hub_mission\nexpedition_mission=true\ntimeout_s=2000")
+		view = expedition()
+		view.fetched, view.anim = true, true
+		view._selectables[2].unlock_status, view._selectables[3].unlock_status = "unlockable", "locked"
+		enter(18)
+		run(2)
+		assert.is_true(
+			quits == 1
+				and view.selection == nil
+				and has_echo(
+					"autopilot: quitting (failed: expedition_mission: no unlocked expedition node has a mission "
+						.. "at an unlocked danger)"
+				),
+			"expedition terminal without a playable node not a failure"
+		)
+	end)
+
+	-- board_campaign: the board opens its Special Assignments page, switches to the campaign's panel and
+	-- selects the first mission in the campaign's order that the page lists and the board does not
+	-- lock (a mission of another danger and a locked one are passed over); a campaign missing from the
+	-- panel fails at once, a campaign without an unlocked mission after 30 s.
+	it("board_campaign starts a story mission from the Special Assignments page", function()
+		local function campaign_board()
+			local list = {
+				shown = false,
+				opens = 0,
+				campaign = "player-journey",
+				orders = {
+					["player-journey"] = { { mission = "km_a" }, { mission = "km_b" } },
+					["no-mans-land"] = { { mission = "nml_a" }, { mission = "nml_b" }, { mission = "nml_c" } },
+				},
+				-- The page danger's story missions by map (refresh_mission_list
+				-- view_element_campaign_mission_list.lua:1286-1315); nml_a has none at this danger.
+				page = {
+					km_a = { id = "s1", map = "km_a", category = "story", campaign = "player-journey", locked = true },
+					km_b = { id = "s2", map = "km_b", category = "story", campaign = "player-journey", locked = true },
+					nml_b = {
+						id = "s5",
+						map = "nml_b",
+						category = "story",
+						campaign = "no-mans-land",
+						challenge = 3,
+						resistance = 2,
+						credits = 300,
+						xp = 500,
+					},
+					nml_c = { id = "s6", map = "nml_c", category = "story", campaign = "no-mans-land" },
+				},
+				visible = function(self)
+					return self.shown
+				end,
+				is_playing_transition_animation = function()
+					return false
+				end,
+				selected_campaign_id = function(self)
+					return self.campaign
+				end,
+				_get_campaign_missions = function(self, campaign)
+					return self.orders[campaign] or {}
+				end,
+				_get_mission_by_key = function(self, map)
+					return self.page[map]
+				end,
+			}
+			local function panel(id)
+				return {
+					content = {
+						id = id,
+						panel_button_hotspot = {
+							pressed_callback = function()
+								list.campaign = id
+							end,
+						},
+					},
+				}
+			end
+			list._panel_button_widgets = { panel("player-journey"), panel("no-mans-land") }
+			local board = {
+				_has_synced_missions_data = false,
+				_page_index = 1,
+				_filtered_missions = { m1 = { id = "m1", category = "common", displayIndex = 1, map = "dm_a" } },
+				_widgets_by_name = { m1 = {} },
+				_mission_board_logic = {
+					is_mission_locked = function(_, mission)
+						return mission.locked == true
+					end,
+					is_private_match = function()
+						return false
+					end,
+				},
+				_party_manager = {
+					num_other_members = function()
+						return 0
+					end,
+				},
+				_current_issue_key = "loc_mission_board_view_issue_unknown",
+				can_start_mission = false,
+				selected = {},
+				starts = 0,
+				list = list,
+				_element = function(_, name)
+					return name == "mission_list" and list or nil
+				end,
+				_callback_open_replay_campaign_missions_view = function()
+					list.opens, list.shown = list.opens + 1, true
+				end,
+				set_selected_mission = function(self, id)
+					self.selected[#self.selected + 1] = id
+				end,
+				_callback_start_selected_mission = function(self)
+					self.starts = self.starts + 1
+					views.mission_board_view = false
+				end,
+			}
+			scene.board = board
+			return board
+		end
+
+		local enter = to_hub(
+			"stop_at=hub_mission\nboard_mission=true\nboard_campaign=no-mans-land\nduration_s=30\nmission_end=complete"
+				.. "\ntimeout_s=2000"
+		)
+		local board = campaign_board()
+		enter(18)
+		assert.is_true(
+			has_echo("soloplay_mode=normal, board_campaign=no-mans-land, kill_enemies=false")
+				and has_echo("autopilot: opening the mission board"),
+			"board_campaign not parsed, or the board not opened"
+		)
+		board._has_synced_missions_data = true
+		run(5)
+		assert.is_true(
+			board.list.opens == 1
+				and has_echo("autopilot: board: opening Special Assignments")
+				and has_echo("autopilot: board: switching Special Assignments to campaign no-mans-land")
+				and table.concat(board.selected, ",") == "s5",
+			"board_campaign did not select the campaign's first unlocked story mission"
+		)
+		board.can_start_mission = true
+		run(1)
+		assert.is_true(
+			board.starts == 1
+				and has_echo(
+					"autopilot: board mission started (map=nml_b category=story challenge=3 resistance=2 "
+						.. "circumstance=nil side_mission=none credits=300 xp=500)"
+				),
+			"Special Assignments mission not started"
+		)
+
+		enter = to_hub("stop_at=hub_mission\nboard_mission=true\nboard_campaign=spillway\ntimeout_s=2000")
+		board = campaign_board()
+		board._has_synced_missions_data = true
+		enter(18)
+		run(3)
+		assert.is_true(
+			quits == 1
+				and #board.selected == 0
+				and has_echo(
+					"autopilot: quitting (failed: board_mission: campaign spillway is not on the Special Assignments page)"
+				),
+			"campaign missing from the panel not a failure"
+		)
+		enter = to_hub("stop_at=hub_mission\nboard_mission=true\nboard_campaign=player-journey\ntimeout_s=2000")
+		board = campaign_board()
+		board._has_synced_missions_data = true
+		enter(18)
+		run(40)
+		assert.is_true(
+			quits == 1
+				and #board.selected == 0
+				and has_echo(
+					"autopilot: quitting (failed: board_mission: no unlocked player-journey story mission "
+						.. "on the board page after 30 s)"
+				),
+			"campaign without an unlocked mission not a failure"
+		)
+	end)
+
+	-- havoc_reward: after the contracts the Havoc terminal opens; once it entered, an ended week's
+	-- reward is logged by currency, its presentation shown and continued, and the terminal closed;
+	-- without a reward that is logged. Below level 30 the step fails without opening the terminal.
+	it("havoc_reward logs and continues the Havoc terminal's weekly reward", function()
+		local function terminal(rewards)
+			local view = {
+				_entered = true,
+				_current_state = "key",
+				_rewards = rewards,
+				entered = function(self)
+					return self._entered
+				end,
+			}
+			local presentation = {
+				continues = 0,
+				entered = function()
+					return true
+				end,
+				-- The continue resets the terminal (havoc_background_view.lua:425-443).
+				cb_on_continue_pressed = function(self)
+					self.continues = self.continues + 1
+					view._rewards = nil
+					views.havoc_reward_presentation_view = false
+				end,
+			}
+			scene.ui.havoc_background_view, scene.ui.havoc_reward_presentation_view = view, presentation
+			-- The terminal presents the reward on entering (on_enter :245-262).
+			views.havoc_reward_presentation_view = rewards ~= nil
+			return view, presentation
+		end
+
+		local enter = to_hub("stop_at=hub\nhavoc_reward=true\ntimeout_s=2000", 30)
+		local _, presentation =
+			terminal({ type = "week", rewards = { marks = 500, credits = 2000 }, previous = { rank = 12 } })
+		enter(60)
+		assert.is_true(
+			has_echo("autopilot: havoc reward: opening the havoc terminal")
+				and has_echo("autopilot: havoc reward week rank=12 credits=2000 marks=500")
+				and presentation.continues == 1
+				and has_echo("autopilot: havoc reward: presentation closed")
+				and count(closed, "havoc_background_view") == 1
+				and quits == 1
+				and has_echo("autopilot: quitting (hub checks done)"),
+			"weekly Havoc reward not logged, continued and closed"
+		)
+		local havoc_opened = false
+		for _, entry in ipairs(opened) do
+			havoc_opened = havoc_opened
+				or entry.name == "havoc_background_view" and entry.context.hub_interaction == true
+		end
+		assert.is_true(havoc_opened, "Havoc terminal not opened as its hub interaction does")
+
+		enter = to_hub("stop_at=hub\nhavoc_reward=true\ntimeout_s=2000", 30)
+		terminal(nil)
+		enter(60)
+		assert.is_true(
+			has_echo("autopilot: havoc reward: none offered (state=key)")
+				and count(closed, "havoc_background_view") == 1
+				and has_echo("autopilot: quitting (hub checks done)"),
+			"terminal without a reward not logged as none"
+		)
+
+		enter = to_hub("stop_at=hub\nhavoc_reward=true\ntimeout_s=2000", 29)
+		terminal(nil)
+		enter(60)
+		local havoc_opened_low = false
+		for _, entry in ipairs(opened) do
+			havoc_opened_low = havoc_opened_low or entry.name == "havoc_background_view"
+		end
+		assert.is_true(
+			not havoc_opened_low
+				and has_echo("autopilot: quitting (failed: havoc reward needs operative level 30 (level=29))"),
+			"havoc_reward ran below level 30"
+		)
+
+		-- The terminal's reward sync claims the week's reward: an account step.
+		rawset(_G, "FULLSOLO_OFFLINE", nil)
+		load("stop_at=hub\nhavoc_reward=true\ntimeout_s=2000")
+		run(1)
+		rawset(_G, "FULLSOLO_OFFLINE", true)
+		assert.is_true(
+			quits == 1
+				and has_echo(
+					"autopilot: quitting (failed: havoc_reward needs FullSoloOffline (it changes the account))"
+				),
+			"havoc_reward ran without FullSoloOffline"
+		)
+	end)
+
+	-- exchange_offers: in the credits vendor's shown step its weapon option is pressed and the weapon
+	-- tab's offers logged by state before the vendor closes; a tab without a store fails the hub checks.
+	it("exchange_offers logs the Armoury Exchange weapon tab's offers", function()
+		local function vendor(tab_offers)
+			local vendor_view = { presses = 0 }
+			vendor_view._button_widgets = {
+				{
+					content = {
+						hotspot = {
+							pressed_callback = function()
+								vendor_view.presses = vendor_view.presses + 1
+								views.credits_vendor_view = true
+							end,
+						},
+					},
+				},
+			}
+			scene.ui.credits_vendor_background_view = vendor_view
+			scene.ui.credits_vendor_view = { _offers = tab_offers }
+			return vendor_view
+		end
+
+		local enter = to_hub("stop_at=hub\nexchange_offers=true\ntimeout_s=2000")
+		local vendor_view =
+			vendor({ { state = "active" }, { state = "owned" }, { state = "active" }, { state = "sold_out" } })
+		enter(60)
+		assert.is_true(
+			vendor_view.presses == 1
+				and has_echo("autopilot: exchange: opening the weapon tab")
+				and has_echo("autopilot: exchange offers=4 active=2 owned=1")
+				and count(closed, "credits_vendor_background_view") == 1
+				and has_echo("autopilot: quitting (hub checks done)"),
+			"Exchange weapon offers not logged"
+		)
+
+		enter = to_hub("stop_at=hub\nexchange_offers=true\ntimeout_s=2000")
+		vendor(nil)
+		enter(60)
+		assert.is_true(
+			has_echo("autopilot: quitting (failed: exchange offers: the weapon tab fetched no store after 10 s)"),
+			"weapon tab without a store not a failure"
+		)
+	end)
+
+	-- The new hub keys' plan checks.
+	it("refuses hub terminal and hub check plans it cannot run", function()
+		for plan, refusal in pairs({
+			["stop_at=mission\nhorde_mission=true"] = "horde_mission needs stop_at=hub_mission",
+			["stop_at=hub\nexpedition_mission=true"] = "expedition_mission needs stop_at=hub_mission",
+			["stop_at=hub_mission\nexpedition_mission=true\nmission_end=run_through"] = "expedition_mission needs "
+				.. "mission_end quit or complete",
+			["stop_at=hub_mission\nhorde_mission=true\nmission_end=run_through"] = "horde_mission needs mission_end "
+				.. "quit or complete",
+			["stop_at=hub_mission\nhorde_mission=true\nexpedition_mission=true"] = "horde_mission and "
+				.. "expedition_mission both start the hub mission; pick one",
+			["stop_at=hub_mission\nboard_mission=true\nhorde_mission=true"] = "board_mission and horde_mission both "
+				.. "start the hub mission; pick one",
+			["stop_at=hub_mission\nboard_campaign=spillway"] = "board_campaign needs board_mission",
+			["stop_at=hub_mission\nboard_mission=true\nboard_campaign=spillway\nboard_category=maelstrom"] = "board_campaign "
+				.. "picks a story mission; not with board_category or board_circumstance",
+			["stop_at=hub_mission\nboard_mission=true\nboard_campaign=spillway\nboard_circumstance=true"] = "board_campaign "
+				.. "picks a story mission; not with board_category or board_circumstance",
+			["stop_at=mission\nhavoc_reward=true"] = "havoc_reward needs stop_at=hub or hub_mission",
+			["stop_at=mission\nexchange_offers=true"] = "exchange_offers needs stop_at=hub or hub_mission",
+		}) do
+			assert.is_true(refused(plan, refusal), "not refused: " .. refusal)
+		end
+		load("board_campaign=tertium\n")
+		assert.is_true(
+			has_echo("autopilot: invalid board_campaign 'tertium', using nil"),
+			"invalid board_campaign not reported"
+		)
+	end)
+
 	-- buy_cosmetic: in the hub the cheapest affordable unowned character cosmetic is bought through the
 	-- vendor tab's own purchase and equipped; then the weapon cosmetics option opens, the cheapest
 	-- affordable skin that fits an equipped weapon is bought and applied to that weapon, and the
@@ -3683,7 +4376,8 @@ describe("autopilot", function()
 				"invulnerable=false, buy_offer=credits, equip_bought=false, buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"buy_offer not parsed"
 		)
@@ -3826,7 +4520,8 @@ describe("autopilot", function()
 				"invulnerable=false, buy_offer=armoury, equip_bought=false, buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"buy_offer=armoury not parsed"
 		)
@@ -3877,7 +4572,8 @@ describe("autopilot", function()
 				"invulnerable=false, equip_bought=true, buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"equip_bought not parsed"
 		)
@@ -4076,7 +4772,8 @@ describe("autopilot", function()
 					.. "buy_blessing=false, talents=false, "
 					.. "claim_penances=false, contracts=false, missions=1, "
 					.. "buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"craft not parsed"
 		)
@@ -4463,7 +5160,8 @@ describe("autopilot", function()
 		assert.is_true(
 			has_echo(
 				"contracts=true, contract_reroll=2, missions=1, buy_cosmetic=false, board_mission=false, havoc_mission=false, "
-					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false)"
+					.. "board_circumstance=false, soloplay_mode=normal, kill_enemies=false, side_pickups=false, "
+					.. "horde_mission=false, expedition_mission=false, havoc_reward=false, exchange_offers=false)"
 			),
 			"contracts not parsed"
 		)

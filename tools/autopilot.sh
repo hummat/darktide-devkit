@@ -93,10 +93,29 @@ Usage: tools/autopilot.sh [options]
                          open the terminal and press its Play once the view enables it. Needs
                          --stop-at hub_mission, an operative at level 30 and FullSoloOffline (online
                          Play activates the account's Havoc order); not with --board-mission
+  --board-campaign C     with --board-mission, open the board's Special Assignments page, switch to
+                         campaign C (player-journey, no-mans-land, spillway) and take its first
+                         story mission the board does not lock; not with --board-category or
+                         --board-circumstance
+  --horde-mission        start each hub mission from the Psykhanium terminal instead of SoloPlay's
+                         menu: open its Mortis Trials, select the highest unlocked danger and press
+                         Play. Needs --stop-at hub_mission, --mission-end quit or complete and
+                         FullSoloOffline; not with another hub mission start
+  --expedition-mission   start each hub mission from the expedition terminal instead of SoloPlay's
+                         menu: select an unlocked node with a mission on the highest unlocked danger
+                         page and press Play; --mission-end complete ends it as an extraction. Needs
+                         --stop-at hub_mission, --mission-end quit or complete and FullSoloOffline;
+                         not with another hub mission start
+  --havoc-reward         in the hub, after --contracts and before --buy-cosmetic, open the Havoc
+                         terminal (operative level 30), log the weekly reward it presents (or that
+                         it offers none) and continue it. Needs --stop-at hub or hub_mission
+  --exchange-offers      in the hub, while the credits vendor is open, press its Armoury Exchange
+                         weapons option and log the weapon store's offer count. Needs --stop-at hub
+                         or hub_mission
   --soloplay-mode MODE   SoloPlay's launcher mode: normal (default) or expedition, an expedition with
                          SoloPlay's own expedition settings. expedition needs --stop-at mission or
-                         hub_mission and --mission-end quit or complete; not with --board-mission or
-                         --havoc-mission
+                         hub_mission and --mission-end quit or complete; not with --board-mission,
+                         --havoc-mission, --horde-mission or --expedition-mission
   --kill-enemies         with --mission-end run_through, the player kills every enemy minion within 30
                          units each second as its own hit, alternating melee and ranged, so the kills
                          count in its stats (and contract tasks)
@@ -158,6 +177,11 @@ board_circumstance=false
 soloplay_mode=normal
 board_page=""
 board_category=""
+board_campaign=""
+horde_mission=false
+expedition_mission=false
+havoc_reward=false
+exchange_offers=false
 kill_enemies=false
 side_pickups=false
 contract_reroll=""
@@ -182,6 +206,7 @@ while [[ $# -gt 0 ]]; do
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
 		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
 		--board-circumstance | --soloplay-mode | --board-page | --board-category | --kill-enemies | --side-pickups | \
+		--board-campaign | --horde-mission | --expedition-mission | --havoc-reward | --exchange-offers | \
 		--set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
@@ -208,6 +233,11 @@ while [[ $# -gt 0 ]]; do
 	--soloplay-mode) soloplay_mode="$2"; shift 2 ;;
 	--board-page) board_page="$2"; shift 2 ;;
 	--board-category) board_category="$2"; shift 2 ;;
+	--board-campaign) board_campaign="$2"; shift 2 ;;
+	--horde-mission) horde_mission=true; shift ;;
+	--expedition-mission) expedition_mission=true; shift ;;
+	--havoc-reward) havoc_reward=true; shift ;;
+	--exchange-offers) exchange_offers=true; shift ;;
 	--kill-enemies) kill_enemies=true; shift ;;
 	--side-pickups) side_pickups=true; shift ;;
 	--set) extra_keys+=("$2"); shift 2 ;;
@@ -275,10 +305,29 @@ fi
 # The cosmetics vendor is a hub facility; the purchase runs in the hub after the contracts.
 [[ "$buy_cosmetic" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
 	die "--buy-cosmetic needs --stop-at hub or hub_mission"
-# The board replaces SoloPlay's start of the hub's mission.
-[[ "$board_mission" == false || "$stop_at" == hub_mission ]] || die "--board-mission needs --stop-at hub_mission"
-[[ "$havoc_mission" == false || "$stop_at" == hub_mission ]] || die "--havoc-mission needs --stop-at hub_mission"
-[[ "$havoc_mission" == false || "$board_mission" == false ]] || die "--havoc-mission and --board-mission exclude each other"
+# The Havoc terminal and the credits vendor are hub facilities; both steps run in the hub checks.
+[[ "$havoc_reward" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--havoc-reward needs --stop-at hub or hub_mission"
+[[ "$exchange_offers" == false || "$stop_at" == hub || "$stop_at" == hub_mission ]] ||
+	die "--exchange-offers needs --stop-at hub or hub_mission"
+# The board and the hub terminals replace SoloPlay's start of the hub's mission; one of them starts it.
+starts=()
+[[ "$havoc_mission" == false ]] || starts+=(--havoc-mission)
+[[ "$board_mission" == false ]] || starts+=(--board-mission)
+[[ "$horde_mission" == false ]] || starts+=(--horde-mission)
+[[ "$expedition_mission" == false ]] || starts+=(--expedition-mission)
+[[ ${#starts[@]} == 0 || "$stop_at" == hub_mission ]] || die "${starts[0]} needs --stop-at hub_mission"
+[[ ${#starts[@]} -lt 2 ]] || die "${starts[0]} and ${starts[1]} exclude each other"
+# A Mortis Trial ends with its waves and an expedition builds its levels as it goes: no main path to run through.
+[[ "$horde_mission" == false || "$mission_end" != run_through ]] ||
+	die "--horde-mission needs --mission-end quit or complete"
+[[ "$expedition_mission" == false || "$mission_end" != run_through ]] ||
+	die "--expedition-mission needs --mission-end quit or complete"
+[[ -z "$board_campaign" || "$board_campaign" =~ ^(player-journey|no-mans-land|spillway)$ ]] ||
+	die "--board-campaign takes player-journey, no-mans-land or spillway"
+[[ -z "$board_campaign" || "$board_mission" == true ]] || die "--board-campaign needs --board-mission"
+[[ -z "$board_campaign" || (-z "$board_category" && "$board_circumstance" == false) ]] ||
+	die "--board-campaign picks a story mission; drop --board-category and --board-circumstance"
 [[ "$board_circumstance" == false || "$board_mission" == true ]] || die "--board-circumstance needs --board-mission"
 [[ -z "$board_page" || "$board_page" =~ ^(uprising|malice|heresy|damnation|auric|highest)$ ]] ||
 	die "--board-page takes uprising, malice, heresy, damnation, auric or highest"
@@ -292,8 +341,7 @@ fi
 [[ "$soloplay_mode" == normal || "$soloplay_mode" == expedition ]] || die "--soloplay-mode takes normal or expedition"
 if [[ "$soloplay_mode" == expedition ]]; then
 	# SoloPlay's launcher starts the expedition; it has no single main path to run through.
-	[[ "$board_mission" == false && "$havoc_mission" == false ]] ||
-		die "--soloplay-mode expedition starts through SoloPlay; drop --board-mission and --havoc-mission"
+	[[ ${#starts[@]} == 0 ]] || die "--soloplay-mode expedition starts through SoloPlay; drop ${starts[0]}"
 	[[ "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
 		die "--soloplay-mode expedition needs --stop-at mission or hub_mission"
 	[[ "$mission_end" != run_through ]] || die "--soloplay-mode expedition needs --mission-end quit or complete"
@@ -462,6 +510,11 @@ else
 		printf 'soloplay_mode=%s\n' "$soloplay_mode"
 		[[ -z "$board_page" ]] || printf 'board_page=%s\n' "$board_page"
 		[[ -z "$board_category" ]] || printf 'board_category=%s\n' "$board_category"
+		[[ -z "$board_campaign" ]] || printf 'board_campaign=%s\n' "$board_campaign"
+		printf 'horde_mission=%s\n' "$horde_mission"
+		printf 'expedition_mission=%s\n' "$expedition_mission"
+		printf 'havoc_reward=%s\n' "$havoc_reward"
+		printf 'exchange_offers=%s\n' "$exchange_offers"
 		printf 'kill_enemies=%s\n' "$kill_enemies"
 		printf 'side_pickups=%s\n' "$side_pickups"
 		for entry in "${extra_keys[@]}"; do

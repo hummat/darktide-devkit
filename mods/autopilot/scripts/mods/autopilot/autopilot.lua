@@ -95,17 +95,32 @@ local PLAN_KEYS = {
 	"soloplay_mode",
 	"board_page",
 	"board_category",
+	"board_campaign",
 	"kill_enemies",
 	"side_pickups",
+	"horde_mission",
+	"expedition_mission",
+	"havoc_reward",
+	"exchange_offers",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
--- fetches (contracts.lua:6-9 creates a missing contract) and new operatives; craft, equip_bought,
--- buy_kind and contract_reroll need one of them. They run only while FullSoloOffline serves the
+-- fetches (contracts.lua:6-9 creates a missing contract), new operatives and the Havoc terminal's
+-- weekly reward (havoc_background_view.lua:276-284 claims an ended week's reward through
+-- havoc_service.lua:303-318); craft, equip_bought, buy_kind and contract_reroll need one of them.
+-- They run only while FullSoloOffline serves the
 -- backend: its descriptor sets FULLSOLO_OFFLINE once no request can reach the live account, so an
 -- unattended run changes none of these on an online account. The check runs at every update; a load
 -- order in which it runs before FullSoloOffline's descriptor can only make it refuse.
-local ACCOUNT_KEYS =
-	{ "buy_offer", "buy_blessing", "talents", "claim_penances", "contracts", "create_operative", "buy_cosmetic" }
+local ACCOUNT_KEYS = {
+	"buy_offer",
+	"buy_blessing",
+	"talents",
+	"claim_penances",
+	"contracts",
+	"create_operative",
+	"buy_cosmetic",
+	"havoc_reward",
+}
 -- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
 local PLAN_COUNTS = { contract_reroll = true, missions = true }
 -- Archetype names (archetype_settings.lua:3-22; archetypes.lua:6-22 names each archetype after its
@@ -140,6 +155,10 @@ local PLAN_DEFAULTS = {
 	soloplay_mode = "normal",
 	kill_enemies = false,
 	side_pickups = false,
+	horde_mission = false,
+	expedition_mission = false,
+	havoc_reward = false,
+	exchange_offers = false,
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
@@ -161,6 +180,10 @@ local PLAN_CHOICES = {
 	-- No default: unset takes common missions. Every page lists common, event, maelstrom and story
 	-- missions (mission_board_view_logic.lua:741-746).
 	board_category = { common = true, maelstrom = true },
+	-- No default: unset starts a board mission. The Special Assignments page's campaigns
+	-- (campaign_settings.lua:5-14), the ids its panel buttons switch between
+	-- (view_element_campaign_mission_list.lua:1183-1256).
+	board_campaign = { ["player-journey"] = true, ["no-mans-land"] = true, spillway = true },
 }
 -- Wallet currencies in the echo (wallet_settings.lua:5-70; credits and marks in purchase_item).
 local WALLET_TYPES = { "credits", "marks", "plasteel", "diamantine" }
@@ -295,9 +318,48 @@ local _ownership
 -- board_mission: the hub's mission board view, how long each of its steps (shown with its missions,
 -- a mission selected, Play enabled) may take before the run fails, and while the board starts the
 -- mission step = "open"|"pick"|"ready"|"started", t and mission. havoc_mission uses the same steps
--- ("open"|"ready"|"started") on the Havoc terminal's view. One table: the chunk is near Lua's
+-- ("open"|"ready"|"started") on the Havoc terminal's view, horde_mission and expedition_mission
+-- ("open"|"pick"|"ready"|"started") on the Psykhanium and expedition terminals. restore: undoes a
+-- terminal's private-game switch once Play was pressed. One table: the chunk is near Lua's
 -- 200-local limit.
 local _board = { view = "mission_board_view", havoc_view = "havoc_background_view", step_s = 30 }
+-- The hub mission starts that open a hub terminal instead of SoloPlay's menu, in the order the plan
+-- check names two of them: plan key, view, its name in the log, why it needs FullSoloOffline, and
+-- its _board runner. Online the board's Play queues party matchmaking
+-- (mission_board_view_logic.lua:515-521), the Havoc terminal's activates the account's Havoc order
+-- (havoc_play_view.lua:495-523), and the Mortis Trials' and expedition terminal's Play ask the party
+-- for the mission (horde_play_view.lua:228-250, expedition_view.lua:1020-1060), which online
+-- matchmakes; only FullSoloOffline hosts the mission locally.
+_board.starts = {
+	{
+		key = "havoc_mission",
+		view = _board.havoc_view,
+		name = "the havoc terminal",
+		online = "online the terminal activates the account's order",
+		run = "run_havoc",
+	},
+	{
+		key = "board_mission",
+		view = _board.view,
+		name = "the mission board",
+		online = "online the board matchmakes",
+		run = "run",
+	},
+	{
+		key = "horde_mission",
+		view = "training_grounds_view",
+		name = "the psykhanium terminal",
+		online = "online its Play matchmakes",
+		run = "run_horde",
+	},
+	{
+		key = "expedition_mission",
+		view = "expedition_view",
+		name = "the expedition terminal",
+		online = "online its Play matchmakes",
+		run = "run_expedition",
+	},
+}
 
 local function _log(message)
 	mod:echo("autopilot: " .. message)
@@ -2572,9 +2634,15 @@ local function _run_mission(dt)
 	-- the next evaluate_end_conditions turns that into _gamemode_complete("won") (:106-107). The reason is
 	-- only logged, so nil matches the game's own callers (game_mode_manager_testify.lua:5). The manager
 	-- ignores the call off the server (game_mode_manager.lua:425-428); SoloPlay hosts the mission locally.
+	-- A Mortis Trial wins the same way: GameModeSurvival.complete sets _completed
+	-- (game_mode_survival.lua:423-426), which its running state ends as won (:222-286). An expedition
+	-- wins by extraction: its extraction check completes the game mode with the reason "extracted"
+	-- (game_mode_expedition.lua:854-908), complete keeps it (:2028-2033), and the end report carries it
+	-- (:623-728).
+	local extraction = _game_mode_name() == "expedition"
 	_completion_requested = true
-	_log("completing the mission")
-	Managers.state.game_mode:complete_game_mode()
+	_log(extraction and "completing the mission as an extraction" or "completing the mission")
+	Managers.state.game_mode:complete_game_mode(extraction and "extracted" or nil)
 end
 
 -- Mission work touches units (teleports, kills, rescues, health flags, objective pushes), and
@@ -2603,22 +2671,21 @@ end
 -- stop_at=mission. soloplay_mode=expedition starts an expedition with SoloPlay's current expedition
 -- settings (gen_expedition_mission_context :144-148, expedition_config.lua:128-231), as the view's
 -- exp_start button does (pages.lua:9-14,95-99). With board_mission the mission board starts it
--- instead (_board.run), with havoc_mission the Havoc terminal (_board.run_havoc).
+-- instead (_board.run), with havoc_mission the Havoc terminal (_board.run_havoc), with
+-- horde_mission the Psykhanium terminal's Mortis Trials (_board.run_horde), with expedition_mission
+-- the expedition terminal (_board.run_expedition).
 local function _start_mission_from_hub()
-	if _plan.board_mission or _plan.havoc_mission then
-		local havoc = _plan.havoc_mission
-		-- Online the board's Play button queues party matchmaking (mission_board_view_logic.lua:515-521)
-		-- and the terminal's activates the account's Havoc order (havoc_play_view.lua:495-523); only
-		-- FullSoloOffline hosts the mission locally.
+	_board.active = nil
+	for _, start in ipairs(_board.starts) do
+		_board.active = _board.active or (_plan[start.key] and start or nil)
+	end
+	local start = _board.active
+	if start then
 		if not rawget(_G, "FULLSOLO_OFFLINE") then
-			_quit(
-				havoc
-						and "failed: havoc_mission needs FullSoloOffline (online the terminal activates the account's order)"
-					or "failed: board_mission needs FullSoloOffline (online the board matchmakes)"
-			)
+			_quit(string.format("failed: %s needs FullSoloOffline (%s)", start.key, start.online))
 			return
 		end
-		if havoc then
+		if start.key == "havoc_mission" then
 			-- Havoc unlocks at level 30 (player_progression_unlocks.lua:13).
 			local level = Managers.player:local_player(1):profile().current_level or 0
 			local needed = require(PROGRESSION_UNLOCKS_PATH).havoc_missions
@@ -2628,22 +2695,10 @@ local function _start_mission_from_hub()
 			end
 		end
 		-- Opened as the hub's board or terminal interaction opens it (view_interaction.lua:133-153).
-		_hub_phase, _board.step, _board.t = "board", "open", _clock
-		_log(havoc and "opening the havoc terminal" or "opening the mission board")
-		if
-			not Managers.ui:open_view(
-				havoc and _board.havoc_view or _board.view,
-				nil,
-				nil,
-				nil,
-				nil,
-				{ hub_interaction = true }
-			)
-		then
-			_quit(
-				havoc and "failed: havoc_mission: the havoc terminal did not open"
-					or "failed: board_mission: the mission board did not open"
-			)
+		_hub_phase, _board.step, _board.t, _board.restore = "board", "open", _clock, nil
+		_log("opening " .. start.name)
+		if not Managers.ui:open_view(start.view, nil, nil, nil, nil, { hub_interaction = true }) then
+			_quit(string.format("failed: %s: %s did not open", start.key, start.name))
 		end
 		return
 	end
@@ -3572,6 +3627,62 @@ _board.restore_private = function(logic)
 	Managers.save:queue_save()
 end
 
+-- Selects the picked board mission and readies Play. The board keeps the operative's private-game
+-- toggle in his save (mission_board_view_logic.lua:58-61) and refuses a private game alone
+-- (private_error, mission_board_view.lua:1080-1085). It is switched off through the logic's setter
+-- (:543-545) for this start only.
+_board.select = function(view, logic, mission)
+	view:set_selected_mission(mission.id) -- mission_board_view.lua:1392-1394
+	_board.step, _board.t, _board.mission = "ready", _clock, mission
+	_board.private = nil
+	if logic:is_private_match() and view._party_manager:num_other_members() < 1 then
+		_board.private = logic:is_private_match()
+		logic:set_private_matchmaking(false)
+		_log("board: private game switched off for the start (the operative's setting is restored afterwards)")
+	end
+end
+
+-- board_campaign: the board's Special Assignments page, opened as its button does
+-- (_callback_open_replay_campaign_missions_view mission_board_view.lua:1806-1819). Its mission list
+-- lists the story missions of the board page's danger for the campaign its panel shows
+-- (refresh_mission_list view_element_campaign_mission_list.lua:1286-1358); another campaign is
+-- switched to through its panel button (:1202-1236). The pick is the first mission in the campaign's
+-- order (_get_campaign_missions :1276-1284, found by map as _get_mission_by_key :1012-1024 finds it)
+-- that the board does not lock (is_mission_locked, as _update_info_state asks it,
+-- mission_board_view.lua:1094-1101). With the list shown, Play starts the selected mission by id
+-- among all board missions (:1862-1872, _mission :1291-1297). The mission, or nil while the page
+-- is not ready.
+_board.campaign_mission = function(view, logic)
+	local campaign, list = _plan.board_campaign, view:_element("mission_list")
+	if not list or list:is_playing_transition_animation() then
+		return nil
+	elseif not list:visible() then
+		if not _board.campaign_opened then
+			_board.campaign_opened = true
+			_log("board: opening Special Assignments")
+		end
+		view:_callback_open_replay_campaign_missions_view()
+		return nil
+	elseif list:selected_campaign_id() ~= campaign then
+		for _, button in ipairs(list._panel_button_widgets or {}) do
+			if button.content.id == campaign then
+				_log("board: switching Special Assignments to campaign " .. campaign)
+				button.content.panel_button_hotspot.pressed_callback()
+				return nil
+			end
+		end
+		_quit("failed: board_mission: campaign " .. campaign .. " is not on the Special Assignments page")
+		return nil
+	end
+	for _, entry in ipairs(list:_get_campaign_missions(campaign)) do
+		local mission = list:_get_mission_by_key(entry.mission)
+		if mission and not logic:is_mission_locked(mission, mission.campaign) then
+			return mission
+		end
+	end
+	return nil
+end
+
 -- board_mission: in the open mission board, select the first unlocked common mission of the page the
 -- board shows (lowest displayIndex) and start it with the view's own Play callback
 -- (mission_board_view.lua:1862-1892) once the view enables Play (_refresh_issue :863-889, issues
@@ -3581,14 +3692,17 @@ end
 -- of that category instead of common ones. board_circumstance prefers the first of those whose
 -- circumstance the board marks (not "default", mission_board_view_blueprints.lua:1802-1805),
 -- side_pickups one with a side mission (the board's test, view_element_mission_board_objectives_info.lua:
--- 131), each falling back to the first one.
+-- 131), each falling back to the first one. board_campaign takes a story mission from the Special
+-- Assignments page instead (_board.campaign_mission).
 _board.run = function()
 	local view = _view_active(_board.view) and Managers.ui:view_instance(_board.view)
 	if _board.step == "started" and not view then
 		_hub_phase, _board.step, _board.mission = nil, nil, nil
 		return
 	elseif _clock - _board.t >= _board.step_s then
+		local campaign = _plan.board_campaign
 		local what = _board.step == "open" and "the board showed no missions"
+			or _board.step == "pick" and campaign and "no unlocked " .. campaign .. " story mission on the board page"
 			or _board.step == "pick" and "no unlocked " .. (_plan.board_category or "common") .. " mission on the board page"
 			or _board.step == "started" and "the board stayed open after Play"
 			or "Play stayed disabled (" .. tostring(view and view._current_issue_key) .. ")"
@@ -3602,7 +3716,7 @@ _board.run = function()
 	elseif _board.step == "open" then
 		-- Set once the board fetch resolved (mission_board_view.lua:1232-1239).
 		if view._has_synced_missions_data then
-			_board.step, _board.t, _board.page_requested = "pick", _clock, nil
+			_board.step, _board.t, _board.page_requested, _board.campaign_opened = "pick", _clock, nil, nil
 		end
 		return
 	elseif _board.step == "pick" then
@@ -3627,6 +3741,13 @@ _board.run = function()
 				end
 				return
 			end
+		end
+		if _plan.board_campaign then
+			local mission = _board.campaign_mission(view, logic)
+			if mission then
+				_board.select(view, logic, mission)
+			end
+			return
 		end
 		-- The page's missions by id (mission_board_view.lua:1238,1291-1297); is_mission_locked as the
 		-- view asks it (:1098). A mission without displayIndex comes last. Only a mission with its widget
@@ -3668,17 +3789,7 @@ _board.run = function()
 			end
 		end
 		if best then
-			view:set_selected_mission(best.id) -- mission_board_view.lua:1392-1394
-			_board.step, _board.t, _board.mission = "ready", _clock, best
-			-- The board keeps the operative's private-game toggle in his save (mission_board_view_logic.lua:
-			-- 58-61) and refuses a private game alone (private_error, mission_board_view.lua:1080-1085).
-			-- It is switched off through the logic's setter (:543-545) for this start only.
-			_board.private = nil
-			if logic:is_private_match() and view._party_manager:num_other_members() < 1 then
-				_board.private = logic:is_private_match()
-				logic:set_private_matchmaking(false)
-				_log("board: private game switched off for the start (the operative's setting is restored afterwards)")
-			end
+			_board.select(view, logic, best)
 		end
 		return
 	elseif not view.can_start_mission then
@@ -3765,9 +3876,366 @@ _board.run_havoc = function()
 	play:_cb_on_mission_start()
 end
 
+-- horde_mission: the Psykhanium terminal (TrainingGroundsView, a vendor interaction view) has the
+-- Mortis Trials as its first option, whose press opens HordePlayView as its tab view
+-- (training_grounds_view_definitions.lua:463-498). The option button gets its press only once the
+-- onboarding chapter play_training is complete and the journey unlocked the hordes mode (:834-853);
+-- the press is its hotspot callback, as for contracts. The play view keeps one horde mission per
+-- danger from the board, sorted by danger, and disables the options of dangers the operative has
+-- not unlocked (_fetch_success horde_play_view.lua:265-332); _initialized is set once it shows
+-- missions. The highest enabled option is selected as its press does (_set_selected_option :343-366,
+-- _cb_on_options_button_pressed :368-371) and Play goes through the view's callback once
+-- _update_can_start_mission allows it (:529-574); the callback closes the terminal and asks the
+-- party for the mission (:230-249). A private game alone locks Play (:550-555); it is switched off
+-- through the view's toggle (:780-803) and the board save gets it back after the start.
+_board.run_horde = function()
+	local terminal = _view_active("training_grounds_view") and Managers.ui:view_instance("training_grounds_view")
+	-- The horde views' engine objects; the step checks below rule out nil before any field read.
+	---@type any
+	local play = terminal and _view_active("horde_play_view") and Managers.ui:view_instance("horde_play_view")
+	if _board.step == "started" and not terminal then
+		_hub_phase, _board.step = nil, nil
+		return
+	elseif _clock - _board.t >= _board.step_s then
+		local what = _board.step == "open" and "the psykhanium terminal showed no Mortis Trials option"
+			or _board.step == "pick" and "the Mortis Trials showed no trial"
+			or _board.step == "started" and "the psykhanium terminal stayed open after Play"
+			or "Play stayed locked (" .. tostring(play and play._info_text) .. ")"
+		if _board.restore then
+			_board.restore()
+			_board.restore = nil
+		end
+		_quit(string.format("failed: horde_mission: %s after %d s", what, _board.step_s))
+		return
+	elseif not terminal or _board.step == "started" then
+		return
+	elseif _board.step == "open" then
+		local button = terminal._button_widgets and terminal._button_widgets[1]
+		if not button then
+			return
+		end
+		local press = button.content.hotspot.pressed_callback
+		if not press then
+			local reason = button.content.level_requirement_met == false and "the player journey has not unlocked them"
+				or "the onboarding training is not complete"
+			_quit("failed: horde_mission: Mortis Trials are locked for the operative (" .. reason .. ")")
+			return
+		end
+		_log("horde: opening the Mortis Trials")
+		press()
+		_board.step, _board.t = "pick", _clock
+		return
+	elseif _board.step == "pick" then
+		if not (play and play._initialized and play._option_widgets) then
+			return
+		end
+		local index
+		for i, widget in ipairs(play._option_widgets) do
+			index = widget.content.hotspot.disabled and index or i
+		end
+		if not index then
+			_quit("failed: horde_mission: no Mortis Trial danger is unlocked for the operative")
+			return
+		end
+		play:_set_selected_option(index, true)
+		_board.step, _board.t = "ready", _clock
+		_log(string.format("horde: selected trial %d of %d", index, #play._option_widgets))
+		local save_data = play._mission_board_save_data
+		if play._private_match and play._party_manager:num_other_members() < 1 then
+			play:_callback_toggle_private_matchmaking()
+			_board.restore = function()
+				if save_data then
+					save_data.private_matchmaking = true
+					Managers.save:queue_save()
+				end
+			end
+			_log("horde: private game switched off for the start (the operative's setting is restored afterwards)")
+		end
+		return
+	elseif not (play and play.can_start_mission) then
+		return
+	end
+
+	local mission = play._selected_mission or {}
+	_log(
+		string.format(
+			"horde mission started (map=%s challenge=%s resistance=%s circumstance=%s credits=%s xp=%s)",
+			tostring(mission.map),
+			tostring(mission.challenge),
+			tostring(mission.resistance),
+			tostring(mission.circumstance),
+			tostring(mission.credits),
+			tostring(mission.xp)
+		)
+	)
+	_board.step, _board.t = "started", _clock
+	play:_cb_on_mission_start()
+	if _board.restore then
+		_board.restore()
+		_board.restore = nil
+	end
+end
+
+-- expedition_mission: the expedition terminal (ExpeditionView) fetches the expedition nodes and the
+-- journey data and then sets _has_fetched (_fetch_data expedition_view.lua:65-142; a failed fetch
+-- closes it). Once its nodes' enter animation finished it preselects the quickplay button
+-- (:479-488, :523-530). The pick takes the highest danger page that is unlocked (pages: the dangers
+-- above uprising, is_unlocked from the threat level, _create_page_settings :1100-1133) and has an
+-- unlocked node with a mission of that danger: nodes in _selectables order, not the quickplay button
+-- (:1204-1206), unlock_status unlocked (expedition_service.lua:13; the view's check :894-900), the
+-- mission found as get_selected_mission_data finds it (:1434-1447, _find_mission_of_difficulty
+-- :1006-1018). The page is turned to as request_page_at does (:1182-1190) and the node selected as
+-- the quickplay preselect does (_set_hovered and _set_selection :523-530,1284-1358). Play goes
+-- through the view's callback once _update_can_start_mission allows it (:823-903); the callback asks
+-- the party for the node's mission and closes the view (:1020-1060). A private game alone locks Play
+-- (:880-891); it is switched off through the view's toggle (:955-976) and the expedition save gets
+-- it back after the start (set_saved_match_visibility :1425-1432).
+_board.run_expedition = function()
+	-- The expedition view's engine object; the step checks below rule out nil before any field read.
+	---@type any
+	local view = _view_active("expedition_view") and Managers.ui:view_instance("expedition_view")
+	if _board.step == "started" and not view then
+		_hub_phase, _board.step = nil, nil
+		return
+	elseif _clock - _board.t >= _board.step_s then
+		-- The lock's reason as get_can_start_mission returns it (expedition_view.lua:1415-1423).
+		local what = _board.step == "open" and "the expedition terminal showed no nodes"
+			or _board.step == "started" and "the expedition terminal stayed open after Play"
+			or "Play stayed locked (" .. tostring(view and view._info_text) .. ")"
+		if _board.restore then
+			_board.restore()
+			_board.restore = nil
+		end
+		_quit(string.format("failed: expedition_mission: %s after %d s", what, _board.step_s))
+		return
+	elseif not view or _board.step == "started" then
+		return
+	elseif _board.step == "open" then
+		if view:get_has_fetched() and view:node_enter_anim_finished() then
+			_board.step, _board.t = "pick", _clock
+		end
+		return
+	elseif _board.step == "pick" then
+		local pages, nodes = view._page_settings, view._selectables or {}
+		local indices = {}
+		for index in pairs(nodes) do
+			indices[#indices + 1] = index
+		end
+		table.sort(indices)
+		local page_index, node
+		for i = #pages, 1, -1 do
+			local filter = pages[i].filter
+			for _, index in ipairs(pages[i].is_unlocked and not node and indices or {}) do
+				local candidate = nodes[index]
+				if
+					not node
+					and not view:_is_quickplay_button(candidate)
+					and candidate.unlock_status == "unlocked"
+					and view:_find_mission_of_difficulty(candidate.missions, filter.challenge, filter.resistance)
+				then
+					page_index, node = i, candidate
+				end
+			end
+		end
+		if not node then
+			_quit("failed: expedition_mission: no unlocked expedition node has a mission at an unlocked danger")
+			return
+		end
+		view:request_page_at(page_index)
+		view:_set_hovered(node)
+		view:_set_selection(node)
+		_board.step, _board.t = "ready", _clock
+		_log(string.format("expedition: selected node %s on page %s", tostring(node.id), pages[page_index].name))
+		local save_data = view.save_data
+		if view._current_match_visibility == "private" and view._party_manager:num_other_members() < 1 then
+			view:cb_toggle_private_match()
+			_board.restore = function()
+				save_data.private_match = true
+				Managers.save:queue_save()
+			end
+			_log("expedition: private game switched off for the start (the operative's setting is restored afterwards)")
+		end
+		return
+	elseif not view:get_can_start_mission() then
+		return
+	end
+
+	local mission = view:get_selected_mission_data() or {}
+	_log(
+		string.format(
+			"expedition mission started (node=%s map=%s challenge=%s resistance=%s credits=%s xp=%s)",
+			tostring(view:get_selection().id),
+			tostring(mission.map),
+			tostring(mission.challenge),
+			tostring(mission.resistance),
+			tostring(mission.credits),
+			tostring(mission.xp)
+		)
+	)
+	_board.step, _board.t = "started", _clock
+	view:cb_start_selected_mission()
+	if _board.restore then
+		_board.restore()
+		_board.restore = nil
+	end
+end
+
+-- havoc_reward and exchange_offers: hub check steps beside the facility views; reward and exchange
+-- hold their state, with failure the hub failure, if any. One table: the chunk is near Lua's
+-- 200-local limit.
+local _hub_extra = {}
+
+-- havoc_reward: after the contracts, opens the Havoc terminal as its hub interaction does. Before it
+-- enters, the terminal asks for the latest Havoc week; an ended week without its reward syncs the
+-- account's Havoc state, which claims the reward, and keeps it as _rewards of type "week" with the
+-- amount per currency (_initialize_havoc_state havoc_background_view.lua:264-303,
+-- havoc_service.lua:303-318). A rank or charge change since the last visit is a "promotion" reward
+-- (:26-42). The view enters once that fetch completed (is_view_requirements_complete :445-450,
+-- base_view.lua:254-269) and then presents _rewards through its rewarding option, which opens
+-- HavocRewardPresentationView as its tab view (on_enter havoc_background_view.lua:245-262,
+-- _setup_rewarding_ui :232-243). The presentation shows FACILITY_SHOWN_S, then its continue
+-- (havoc_reward_presentation_view.lua:135-138) resets the terminal to its order (:425-443), and the
+-- terminal closes. Havoc unlocks at level 30 (player_progression_unlocks.lua:13). True once done.
+_hub_extra.run_havoc_reward = function()
+	local reward = _hub_extra.reward
+	local function finish(failure)
+		reward.failure, reward.step = failure, "done"
+		if failure then
+			_log(failure)
+		end
+		if _view_active(_board.havoc_view) then
+			Managers.ui:close_view(_board.havoc_view)
+		end
+	end
+	if not reward then
+		reward = { step = "open", t = _clock }
+		_hub_extra.reward = reward
+		local level = Managers.player:local_player(1):profile().current_level or 0
+		local needed = require(PROGRESSION_UNLOCKS_PATH).havoc_missions
+		if level < needed then
+			finish(string.format("havoc reward needs operative level %d (level=%d)", needed, level))
+		elseif not Managers.ui:open_view(_board.havoc_view, nil, nil, nil, nil, { hub_interaction = true }) then
+			finish("havoc reward: the havoc terminal did not open")
+		else
+			_log("havoc reward: opening the havoc terminal")
+		end
+		return reward.step == "done"
+	end
+
+	-- The havoc views' engine objects; the step checks below rule out nil before any field read.
+	---@type any
+	local view = _view_active(_board.havoc_view) and Managers.ui:view_instance(_board.havoc_view)
+	---@type any
+	local presentation = view
+		and _view_active("havoc_reward_presentation_view")
+		and Managers.ui:view_instance("havoc_reward_presentation_view")
+	if _clock - reward.t >= _board.step_s then
+		local what = reward.step == "open" and "the havoc terminal did not enter"
+			or reward.step == "present" and "the reward presentation did not show"
+			or "the havoc terminal kept the reward after its continue"
+		finish(string.format("havoc reward: %s after %d s", what, _board.step_s))
+	elseif not (view and view:entered()) then
+		return false
+	elseif reward.step == "open" then
+		local rewards = view._rewards
+		if not rewards then
+			_log("havoc reward: none offered (state=" .. tostring(view._current_state) .. ")")
+			finish(nil)
+		elseif rewards.type == "week" then
+			local amounts = {}
+			for currency, amount in pairs(rewards.rewards or {}) do
+				amounts[#amounts + 1] = currency .. "=" .. tostring(amount)
+			end
+			table.sort(amounts)
+			_log(
+				string.format(
+					"havoc reward week rank=%s %s",
+					tostring(rewards.previous and rewards.previous.rank),
+					#amounts > 0 and table.concat(amounts, " ") or "none"
+				)
+			)
+			reward.step, reward.t = "present", _clock
+		else
+			local previous, current = rewards.previous or {}, rewards.current or {}
+			_log(
+				string.format(
+					"havoc reward %s rank=%s->%s charges=%s->%s",
+					tostring(rewards.type),
+					tostring(previous.rank),
+					tostring(current.rank),
+					tostring(previous.charges),
+					tostring(current.charges)
+				)
+			)
+			reward.step, reward.t = "present", _clock
+		end
+	elseif reward.step == "present" then
+		if presentation and presentation:entered() then
+			reward.step, reward.t = "shown", _clock
+		end
+	elseif reward.step == "shown" then
+		if _clock - reward.t >= HUB.FACILITY_SHOWN_S then
+			presentation:cb_on_continue_pressed()
+			reward.step, reward.t = "continue", _clock
+		end
+	elseif not view._rewards then
+		_log("havoc reward: presentation closed")
+		finish(nil)
+	end
+	return reward.step == "done"
+end
+
+-- exchange_offers: in the credits vendor's shown step, presses its first option, the Armoury
+-- Exchange's weapons (credits_vendor_background_view_definitions.lua:99-160; the press as for
+-- contracts, vendor_interaction_view_base.lua:339-418). Its tab view CreditsVendorView fetches the
+-- personal credits store and marks the offers the inventory holds as owned
+-- (credits_vendor_view.lua:42-83); the store's offers become _offers (vendor_view_base.lua:231-262).
+-- The background view's close closes the tab (tabbed_menu_view_base.lua:42-52,499-510). True once
+-- done.
+_hub_extra.run_exchange = function()
+	local exchange = _hub_extra.exchange
+	if not exchange then
+		exchange = { step = "press", t = _clock }
+		_hub_extra.exchange = exchange
+	end
+	if exchange.step == "press" then
+		local view = Managers.ui:view_instance(HUB.VENDOR_VIEW)
+		local button = view and view._button_widgets and view._button_widgets[1]
+		local press = button and button.content.hotspot.pressed_callback
+		if press then
+			_log("exchange: opening the weapon tab")
+			press()
+			exchange.step, exchange.t = "fetch", _clock
+		end
+	else
+		local tab = _view_active("credits_vendor_view") and Managers.ui:view_instance("credits_vendor_view")
+		local offers = tab and tab._offers
+		if offers then
+			local active, owned = 0, 0
+			for _, offer in ipairs(offers) do
+				active = offer.state == "active" and active + 1 or active
+				owned = offer.state == "owned" and owned + 1 or owned
+			end
+			_log(string.format("exchange offers=%d active=%d owned=%d", #offers, active, owned))
+			exchange.step = "done"
+		end
+	end
+	if exchange.step ~= "done" and _clock - exchange.t >= HUB.VIEW_WAIT_S then
+		exchange.failure = string.format(
+			"exchange offers: %s after %d s",
+			exchange.step == "press" and "the credits vendor showed no weapon option"
+				or "the weapon tab fetched no store",
+			HUB.VIEW_WAIT_S
+		)
+		_log(exchange.failure)
+		exchange.step = "done"
+	end
+	return exchange.step == "done"
+end
+
 local function _run_hub()
 	if _hub_phase == "board" then
-		(_plan.havoc_mission and _board.run_havoc or _board.run)()
+		_board[_board.active.run]()
 		return
 	end
 	if _hub_phase == "launching" then
@@ -3840,24 +4308,34 @@ local function _run_hub()
 		_hub_step = _plan.talents and "talents"
 			or _plan.claim_penances and "penances"
 			or _plan.contracts and "contracts"
+			or _plan.havoc_reward and "havoc_reward"
 			or "next_view"
 		return
 	elseif _hub_step == "talents" then
 		if _run_talents() then
 			_hub_failure = _hub_failure or _talents.failure
-			_hub_step = _plan.claim_penances and "penances" or _plan.contracts and "contracts" or "next_view"
+			_hub_step = _plan.claim_penances and "penances"
+				or _plan.contracts and "contracts"
+				or _plan.havoc_reward and "havoc_reward"
+				or "next_view"
 		end
 		return
 	elseif _hub_step == "penances" then
 		local done, failure = _run_penances()
 		if done then
 			_hub_failure = _hub_failure or failure
-			_hub_step = _plan.contracts and "contracts" or "next_view"
+			_hub_step = _plan.contracts and "contracts" or _plan.havoc_reward and "havoc_reward" or "next_view"
 		end
 		return
 	elseif _hub_step == "contracts" then
 		if _run_contracts() then
 			_hub_failure = _hub_failure or _contract.failure
+			_hub_step = _plan.havoc_reward and "havoc_reward" or "next_view"
+		end
+		return
+	elseif _hub_step == "havoc_reward" then
+		if _hub_extra.run_havoc_reward() then
+			_hub_failure = _hub_failure or _hub_extra.reward.failure
 			_hub_step = "next_view"
 		end
 		return
@@ -3893,6 +4371,13 @@ local function _run_hub()
 		return
 	elseif _hub_step == "shown" then
 		local view_name = _hub_views[_hub_view_index]
+		local exchange = _hub_extra.exchange
+		if view_name == HUB.VENDOR_VIEW and _plan.exchange_offers and not (exchange and exchange.step == "done") then
+			if _hub_extra.run_exchange() then
+				_hub_failure = _hub_failure or _hub_extra.exchange.failure
+			end
+			return
+		end
 		local shown_s = view_name == HUB.VENDOR_VIEW and HUB.VIEW_SHOWN_S
 			or view_name == HUB.INVENTORY_VIEW and HUB.INVENTORY_SHOWN_S
 			or HUB.FACILITY_SHOWN_S
@@ -4148,6 +4633,11 @@ if _plan then
 	for _, key in ipairs(ACCOUNT_KEYS) do
 		_account_key = _account_key or _plan[key] and key or nil
 	end
+	-- The plan's hub terminal starts, in _board.starts order.
+	local starts = {}
+	for _, start in ipairs(_board.starts) do
+		starts[#starts + 1] = _plan[start.key] and start.key or nil
+	end
 	-- Only hub_mission starts missions from the hub, only after_end=hub comes back there, and
 	-- mission_end=quit quits the game inside the first mission.
 	if
@@ -4189,14 +4679,26 @@ if _plan then
 	-- The claims run in the hub's run, after the talents.
 	elseif _plan.claim_penances and not HUB.STOPS[_plan.stop_at] then
 		_plan_refusal = "claim_penances needs stop_at=hub or hub_mission"
-	-- The board starts the mission that stop_at=hub_mission starts from the hub.
-	elseif _plan.board_mission and _plan.stop_at ~= "hub_mission" then
-		_plan_refusal = "board_mission needs stop_at=hub_mission"
-	-- The terminal starts the mission that stop_at=hub_mission starts from the hub, as the board does.
-	elseif _plan.havoc_mission and _plan.stop_at ~= "hub_mission" then
-		_plan_refusal = "havoc_mission needs stop_at=hub_mission"
-	elseif _plan.havoc_mission and _plan.board_mission then
-		_plan_refusal = "havoc_mission and board_mission both start the hub mission; pick one"
+	-- The Havoc terminal and the credits vendor are hub facilities; both steps run in the hub's checks.
+	elseif _plan.havoc_reward and not HUB.STOPS[_plan.stop_at] then
+		_plan_refusal = "havoc_reward needs stop_at=hub or hub_mission"
+	elseif _plan.exchange_offers and not HUB.STOPS[_plan.stop_at] then
+		_plan_refusal = "exchange_offers needs stop_at=hub or hub_mission"
+	-- The board or a hub terminal starts the mission that stop_at=hub_mission starts from the hub.
+	elseif starts[1] and _plan.stop_at ~= "hub_mission" then
+		_plan_refusal = starts[1] .. " needs stop_at=hub_mission"
+	elseif starts[2] then
+		_plan_refusal = starts[1] .. " and " .. starts[2] .. " both start the hub mission; pick one"
+	-- The run-through walks one main path to the level flow's end. A Mortis Trial ends when its waves
+	-- are done (game_mode_survival.lua:222-286); an expedition builds its levels at run time
+	-- (expedition_generation_handler.lua:203).
+	elseif (_plan.horde_mission or _plan.expedition_mission) and _plan.mission_end == "run_through" then
+		_plan_refusal = starts[1] .. " needs mission_end quit or complete"
+	-- The Special Assignments page lists story missions only (view_element_campaign_mission_list.lua:19-26).
+	elseif _plan.board_campaign and not _plan.board_mission then
+		_plan_refusal = "board_campaign needs board_mission"
+	elseif _plan.board_campaign and (_plan.board_category or _plan.board_circumstance) then
+		_plan_refusal = "board_campaign picks a story mission; not with board_category or board_circumstance"
 	elseif _plan.board_circumstance and not _plan.board_mission then
 		_plan_refusal = "board_circumstance needs board_mission"
 	elseif _plan.board_page and not _plan.board_mission then
@@ -4209,8 +4711,8 @@ if _plan then
 	elseif _plan.side_pickups and _plan.mission_end ~= "run_through" then
 		_plan_refusal = "side_pickups needs mission_end=run_through"
 	-- SoloPlay's launcher starts the expedition, at the main menu or from the hub.
-	elseif _plan.soloplay_mode == "expedition" and (_plan.board_mission or _plan.havoc_mission) then
-		_plan_refusal = "soloplay_mode=expedition starts through SoloPlay; not with board_mission or havoc_mission"
+	elseif _plan.soloplay_mode == "expedition" and starts[1] then
+		_plan_refusal = "soloplay_mode=expedition starts through SoloPlay; not with " .. starts[1]
 	elseif _plan.soloplay_mode == "expedition" and _plan.stop_at ~= "mission" and _plan.stop_at ~= "hub_mission" then
 		_plan_refusal = "soloplay_mode=expedition needs stop_at=mission or hub_mission"
 	-- An expedition builds its levels at run time (expedition_generation_handler.lua:203); the

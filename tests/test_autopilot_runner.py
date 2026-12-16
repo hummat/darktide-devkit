@@ -153,6 +153,122 @@ class RunnerOptionTest(unittest.TestCase):
         stderr = self.refused("--soloplay-mode", "expedition", "--mission-end", "run_through")
         self.assertIn("--soloplay-mode expedition needs --mission-end quit or complete", stderr)
 
+    def test_hub_terminal_starts(self):
+        for args, message in (
+            (("--horde-mission",), "--horde-mission needs --stop-at hub_mission"),
+            (("--stop-at", "hub", "--expedition-mission"), "--expedition-mission needs --stop-at hub_mission"),
+            (
+                ("--stop-at", "hub_mission", "--board-mission", "--horde-mission"),
+                "--board-mission and --horde-mission exclude each other",
+            ),
+            (
+                ("--stop-at", "hub_mission", "--horde-mission", "--expedition-mission"),
+                "--horde-mission and --expedition-mission exclude each other",
+            ),
+            (
+                ("--stop-at", "hub_mission", "--horde-mission", "--mission-end", "run_through"),
+                "--horde-mission needs --mission-end quit or complete",
+            ),
+            (
+                ("--stop-at", "hub_mission", "--expedition-mission", "--mission-end", "run_through"),
+                "--expedition-mission needs --mission-end quit or complete",
+            ),
+            (
+                ("--stop-at", "hub_mission", "--soloplay-mode", "expedition", "--expedition-mission"),
+                "--soloplay-mode expedition starts through SoloPlay; drop --expedition-mission",
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(message, self.refused(*args))
+
+    def test_board_campaign(self):
+        for args, message in (
+            (("--board-campaign", "spillway"), "--board-campaign needs --board-mission"),
+            (("--board-mission", "--board-campaign", "tertium"), "--board-campaign takes player-journey"),
+            (
+                ("--board-mission", "--board-campaign", "spillway", "--board-category", "maelstrom"),
+                "--board-campaign picks a story mission",
+            ),
+            (
+                ("--board-mission", "--board-campaign", "spillway", "--board-circumstance"),
+                "--board-campaign picks a story mission",
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(message, self.refused("--stop-at", "hub_mission", *args))
+
+    def test_hub_checks_outside_the_hub(self):
+        for flag in ("--havoc-reward", "--exchange-offers"):
+            with self.subTest(flag=flag):
+                self.assertIn(flag + " needs --stop-at hub or hub_mission", self.refused(flag))
+
+
+class PlanTest(unittest.TestCase):
+    """The runner writes each plan option as the mod's plan key.
+
+    A stub `steam` copies the plan file and writes a console log whose autopilot quits; a stub `pgrep`
+    reports no game. Nothing touches a real install.
+    """
+
+    def plan(self, *args):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            game = root / "game"
+            (game / "mods").mkdir(parents=True)
+            (game / "mods" / "mod_load_order.txt").write_text("autopilot\n")
+            (game / "binaries").mkdir()
+            (game / "bundle").mkdir()
+            (game / "bundle" / "bundle_database.data").write_bytes(b"\x009ba626afa44a3aa3.patch_999\x00")
+            (root / "logs").mkdir()
+            stubs = root / "bin"
+            stubs.mkdir()
+            (stubs / "steam").write_text(
+                f'#!/bin/sh\ncp "{game}/binaries/devkit_autopilot.txt" "{root}/plan.txt"\n'
+                f"printf '[MOD][autopilot][ECHO] autopilot: quitting (hub checks done)\\n[Log end]\\n'"
+                f' >"{root}/logs/console-1.log"\n'
+            )
+            (stubs / "pgrep").write_text("#!/bin/sh\nexit 1\n")
+            for stub in stubs.iterdir():
+                stub.chmod(0o755)
+            env = dict(
+                os.environ,
+                DARKTIDE_DIR=str(game),
+                DARKTIDE_LOG_DIR=str(root / "logs"),
+                PATH=f"{stubs}:{os.environ['PATH']}",
+            )
+            result = subprocess.run(["bash", str(RUNNER), *args], capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return (root / "plan.txt").read_text().splitlines()
+
+    def test_hub_terminal_and_check_keys(self):
+        lines = self.plan(
+            "--stop-at",
+            "hub_mission",
+            "--mission-end",
+            "complete",
+            "--board-mission",
+            "--board-campaign",
+            "no-mans-land",
+            "--havoc-reward",
+            "--exchange-offers",
+        )
+        for line in (
+            "board_mission=true",
+            "board_campaign=no-mans-land",
+            "horde_mission=false",
+            "expedition_mission=false",
+            "havoc_reward=true",
+            "exchange_offers=true",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, lines)
+        for flag, line in (
+            ("--horde-mission", "horde_mission=true"),
+            ("--expedition-mission", "expedition_mission=true"),
+        ):
+            with self.subTest(flag=flag):
+                self.assertIn(line, self.plan("--stop-at", "hub_mission", "--mission-end", "complete", flag))
+
 
 class LogEndTest(unittest.TestCase):
     """A manual session passes only when the console log's last line is the engine's [Log end] and
