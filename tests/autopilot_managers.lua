@@ -158,6 +158,11 @@ return function(ap)
 					ap.completions = ap.completions + 1
 					ap.scene.completion_reason = reason
 				end,
+				-- GameModeManager.fail_game_mode(reason): counted, the reason kept.
+				fail_game_mode = function(_, reason)
+					ap.failures = ap.failures + 1
+					ap.scene.failure_reason = reason
+				end,
 				end_conditions_met = function()
 					return ap.end_conditions
 				end,

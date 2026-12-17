@@ -83,6 +83,12 @@ class RunnerOptionTest(unittest.TestCase):
         stderr = self.refused("--stop-at", "hub_mission", "--mission-end", "complete", "--missions", "2")
         self.assertIn("--missions above 1 needs --stop-at hub_mission, --after-end hub", stderr)
 
+    def test_missions_with_lose(self):
+        stderr = self.refused(
+            "--stop-at", "hub_mission", "--after-end", "hub", "--mission-end", "lose", "--missions", "2"
+        )
+        self.assertIn("--missions above 1 needs --mission-end complete or run_through; a lost mission ends", stderr)
+
     def test_missions_not_a_count(self):
         self.assertIn("--missions takes a number from 1", self.refused("--missions", "0"))
 
@@ -340,6 +346,9 @@ class PlanTest(unittest.TestCase):
         ):
             with self.subTest(flag=flag):
                 self.assertIn(line, self.plan("--stop-at", "hub_mission", "--mission-end", "complete", flag))
+
+    def test_mission_end_lose_key(self):
+        self.assertIn("mission_end=lose", self.plan("--mission-end", "lose", "--after-end", "main_menu"))
 
     def test_horde_first_wave_key(self):
         lines = self.plan("--stop-at", "hub_mission", "--horde-mission", "--horde-first-wave")

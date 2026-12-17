@@ -20,6 +20,7 @@ Usage: tools/autopilot.sh [options]
                          stalled objectives are pushed, a stalled mission forced (default quit)
                          opening: quit after collecting Expedition loot or clearing a Havoc main
                          objective, without forcing a win (hub terminal starts only)
+                         lose: fail the mission through the game mode, as a wipe ends it
   --after-end X          once the mission or hub checks have ended, quit: quit the game; main_menu: exit
                          to the main menu, then quit; hub (after a mission only): wait until the game
                          is back in the hub (FullSolo continues from the main menu by itself), echo
@@ -296,8 +297,8 @@ if [[ -n "$import_choices" ]]; then
 	[[ -z "$buy_offer" ]] || die "--import-choices excludes --buy-offer"
 	[[ -z "$select_archetype" ]] || die "--import-choices excludes --select-archetype"
 fi
-[[ "$mission_end" == quit || "$mission_end" == complete || "$mission_end" == run_through || "$mission_end" == opening ]] ||
-	die "--mission-end takes quit, complete, run_through or opening"
+[[ "$mission_end" =~ ^(quit|complete|lose|run_through|opening)$ ]] ||
+	die "--mission-end takes quit, complete, lose, run_through or opening"
 [[ "$after_end" == quit || "$after_end" == main_menu || "$after_end" == hub ]] ||
 	die "--after-end takes quit, main_menu or hub"
 [[ "$after_end" != hub || "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
@@ -305,6 +306,8 @@ fi
 [[ -z "$select_archetype" || "$select_archetype" =~ ^($ARCHETYPES)(:[1-9][0-9]*)?$ ]] ||
 	die "--select-archetype takes ARCHETYPE or ARCHETYPE:K (${ARCHETYPES//|/, }; K from 1)"
 [[ "$missions" =~ ^[1-9][0-9]*$ ]] || die "--missions takes a number from 1"
+[[ "$missions" == 1 || "$mission_end" != lose ]] ||
+	die "--missions above 1 needs --mission-end complete or run_through; a lost mission ends the run"
 [[ "$missions" == 1 ||
 	("$stop_at" == hub_mission && "$after_end" == hub && ("$mission_end" == complete || "$mission_end" == run_through)) ]] ||
 	die "--missions above 1 needs --stop-at hub_mission, --after-end hub and --mission-end complete or run_through"

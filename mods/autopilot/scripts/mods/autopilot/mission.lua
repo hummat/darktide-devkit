@@ -1,4 +1,4 @@
--- The mission: its start reports, invulnerable, mission_end (quit, complete, run_through, opening)
+-- The mission: its start reports, invulnerable, mission_end (quit, complete, lose, run_through, opening)
 -- and after_end's return to the main menu or the hub.
 local mod = get_mod("autopilot")
 
@@ -474,6 +474,35 @@ local function _run_opening(dt, elapsed)
 	end
 end
 
+-- Game modes whose end conditions report a loss: GameModeCoopCompleteObjective (board, Havoc and
+-- SoloPlay missions), GameModeSurvival (Mortis Trials) and GameModeExpedition. The prologue and the
+-- training grounds only ever end as won (game_mode_prologue.lua:42-56,
+-- game_mode_training_grounds.lua:57-86).
+local LOSS_GAME_MODES = { coop_complete_objective = true, survival = true, expedition = true }
+
+-- Lose the mission the way the level flow does (flow_callbacks.lua:1595-1597; the expedition fails
+-- itself the same way, game_mode_expedition.lua:906,1560). The manager passes it on only on the
+-- server (game_mode_manager.lua:420-424), and the mode's fail sets _failed
+-- (game_mode_coop_complete_objective.lua:286-289, game_mode_survival.lua:428-431,
+-- game_mode_expedition.lua:2035-2040). Its failure check returns _failed
+-- (game_mode_coop_complete_objective.lua:230-262, game_mode_survival.lua:372-395,
+-- game_mode_expedition.lua:812-835), so the running state ends as after a wipe:
+-- about_to_fail_dead without a grace time (no player dead or disabled), then
+-- _gamemode_complete("lost") with the fail outro and the outcome "lost"
+-- (game_mode_coop_complete_objective.lua:97-148, game_mode_survival.lua:232-283,
+-- game_mode_expedition.lua:633-689), which the manager hands to the mechanism and the session report
+-- (game_mode_manager.lua:368-410). The reason stays nil, as in a wipe.
+local function _lose_mission()
+	local name = _game_mode_name()
+	if not LOSS_GAME_MODES[name] then
+		_quit("failed: mission_end=lose: game mode " .. tostring(name) .. " has no loss outcome")
+		return
+	end
+	_completion_requested = true
+	_log("losing the mission")
+	Managers.state.game_mode:fail_game_mode()
+end
+
 local function _run_mission(dt)
 	local elapsed = _mission_elapsed_s()
 	if elapsed and S.plan.invulnerable and not _invulnerable_applied then
@@ -493,6 +522,9 @@ local function _run_mission(dt)
 	local game_mode = Managers.state.game_mode
 	if not _mission_outcome and game_mode:end_conditions_met() then
 		_mission_outcome = tostring(game_mode:end_conditions_met_outcome())
+		if _completion_requested and S.plan.mission_end == "lose" then
+			_log("mission ended by the forced loss (" .. _mission_outcome .. ")")
+		end
 	end
 
 	if elapsed < S.plan.duration_s then
@@ -505,6 +537,9 @@ local function _run_mission(dt)
 		return
 	elseif S.plan.mission_end == "quit" then
 		_quit("mission duration reached")
+		return
+	elseif S.plan.mission_end == "lose" then
+		_lose_mission()
 		return
 	end
 

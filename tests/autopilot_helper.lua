@@ -3,8 +3,8 @@
 -- luajit /usr/lib/luarocks/rocks-5.1/busted/2.3.0-1/bin/busted
 -- Mocks only the engine, manager and DMF members the mod calls; each was checked against the
 -- decompiled game source (UIManager.view_active/view_instance ui_manager.lua:651,679,
--- StateTitle.state state_title.lua:121, GameModeManager.complete_game_mode/end_conditions_met/
--- end_conditions_met_outcome game_mode_manager.lua:425,437,441,
+-- StateTitle.state state_title.lua:121, GameModeManager.complete_game_mode/fail_game_mode/
+-- end_conditions_met/end_conditions_met_outcome game_mode_manager.lua:414,420,426,430,
 -- MultiplayerSessionManager.leave/boot_singleplayer_session
 -- multiplayer_session_manager.lua:98,136, PlayerManager.players player_manager.lua:419,
 -- HumanPlayer.is_human_controlled/unit_is_alive human_player.lua:94,188,
@@ -697,6 +697,7 @@ local function load(plan_text)
 	ap.class_view, ap.appearance_view = nil, nil
 	ap.title_state, ap.game_mode_name, ap.player_unit = nil, nil, nil
 	ap.completions, ap.solo_play_starts, ap.solo_play_loaded, ap.solo_play_can_start = 0, 0, true, true
+	ap.failures = 0
 	ap.end_conditions, ap.unkillable, ap.teleports, ap.path_total, ap.mechanism_calls = false, nil, {}, 1000, {}
 	ap.kills, ap.menu_view, ap.selections, ap.writes = {}, new_menu_view(1), {}, {}
 	ap.bots, ap.protected, ap.bot_teleports, ap.outcome = {}, {}, {}, "won"

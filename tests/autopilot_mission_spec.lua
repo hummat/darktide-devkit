@@ -278,6 +278,77 @@ describe("autopilot", function()
 		)
 	end)
 
+	-- mission_end=lose: at duration_s the game mode fails as the level flow fails it, the mission ends
+	-- lost through the end-of-round screen like a won one, and the hub return reports it lost.
+	it("mission_end=lose loses the mission through the game mode", function()
+		load("duration_s=30\nmission_end=lose\nafter_end=hub\ntimeout_s=2000")
+		ap.views.main_menu_view = true
+		run(6)
+		ap.views.main_menu_view, ap.game_mode_name, ap.player_unit = false, "coop_complete_objective", {}
+		run(50)
+		assert.is_true(ap.failures == 0, "lost before duration")
+		run(1)
+		assert.is_true(
+			ap.failures == 1
+				and ap.completions == 0
+				and ap.scene.failure_reason == nil
+				and has_echo("autopilot: losing the mission"),
+			"mission not failed through the game mode at duration"
+		)
+		run(5)
+		ap.end_conditions, ap.outcome = true, "lost"
+		run(1)
+		assert.is_true(
+			ap.failures == 1 and ap.quits == 0 and has_echo("autopilot: mission ended by the forced loss (lost)"),
+			"forced loss not reported, failed twice or quit in the mission"
+		)
+		mod.on_game_state_changed("exit", "GameplayStateRun")
+		mod.on_game_state_changed("enter", "StateGameScore")
+		ap.views.end_view = true
+		run(20)
+		mod.on_game_state_changed("exit", "StateGameScore")
+		ap.views.end_view = false
+		run(1)
+		assert.is_true(count(ap.leaves, "exit_to_main_menu") == 1, "lost mission not left to the main menu")
+		ap.views.main_menu_view, ap.game_mode_name, ap.player_unit = true, nil, nil
+		run(3)
+		ap.views.main_menu_view, ap.game_mode_name, ap.player_unit, ap.menu_view = false, "hub", {}, nil
+		run(2)
+		assert.is_true(
+			has_echo("autopilot: mission 1 of 1 ended (lost)")
+				and ap.quits == 1
+				and has_echo("autopilot: quitting (returned to the hub)"),
+			"lost mission not reported in the hub, or the expected loss failed the run"
+		)
+	end)
+
+	-- mission_end=lose fails a Mortis Trial and an expedition the same way; the prologue only ever
+	-- ends won, so there the run fails instead.
+	it("mission_end=lose fails survival and expedition modes and refuses one without a loss", function()
+		for _, mode in ipairs({ "survival", "expedition", "prologue" }) do
+			load("duration_s=30\nmission_end=lose\ntimeout_s=2000")
+			ap.views.main_menu_view = true
+			run(6)
+			ap.views.main_menu_view, ap.game_mode_name, ap.player_unit = false, mode, {}
+			run(51)
+			if mode == "prologue" then
+				assert.is_true(
+					ap.failures == 0
+						and ap.quits == 1
+						and has_echo(
+							"autopilot: quitting (failed: mission_end=lose: game mode prologue has no loss outcome)"
+						),
+					"lose in a mode without a loss outcome not refused"
+				)
+			else
+				assert.is_true(
+					ap.failures == 1 and ap.quits == 0 and has_echo("autopilot: losing the mission"),
+					"lose did not fail the " .. mode .. " game mode"
+				)
+			end
+		end
+	end)
+
 	-- A lost run_through with after_end=main_menu leaves through the end-of-round screen and fails at
 	-- the main menu instead of quitting inside the finished mission.
 	it("a lost run_through with after_end=main_menu fails at the main menu", function()

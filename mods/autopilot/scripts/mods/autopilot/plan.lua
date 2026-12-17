@@ -111,7 +111,7 @@ local PLAN_DEFAULTS = {
 }
 local PLAN_CHOICES = {
 	stop_at = { main_menu = true, mission = true, hub = true, hub_mission = true },
-	mission_end = { quit = true, complete = true, run_through = true, opening = true },
+	mission_end = { quit = true, complete = true, run_through = true, opening = true, lose = true },
 	after_end = { quit = true, main_menu = true, hub = true },
 	buy_offer = { credits = true, armoury = true, marks = true }, -- no default: unset buys nothing
 	-- No default: unset takes any offer. An offer's description.type names what it sells
@@ -266,8 +266,11 @@ local function _check_plan()
 		starts[#starts + 1] = S.plan[start.key] and start.key or nil
 	end
 	-- Only hub_mission starts missions from the hub, only after_end=hub comes back there, and
-	-- mission_end=quit quits the game inside the first mission.
-	if
+	-- mission_end=quit quits the game inside the first mission; a lost mission ends a run of several
+	-- in the hub (mission.lua _return_to_hub).
+	if S.plan.missions > 1 and S.plan.mission_end == "lose" then
+		S.plan_refusal = "missions above 1 need mission_end complete or run_through; a lost mission ends the run"
+	elseif
 		S.plan.missions > 1
 		and not (
 			S.plan.stop_at == "hub_mission"

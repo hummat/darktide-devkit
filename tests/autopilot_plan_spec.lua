@@ -182,6 +182,19 @@ describe("autopilot", function()
 		end
 	end)
 
+	-- mission_end=lose parses and plays a single mission: a lost mission ends a run of several.
+	it("refuses mission_end=lose with missions above 1", function()
+		load("mission_end=lose\n")
+		assert.is_true(has_echo("mission_end=lose, after_end=quit"), "mission_end=lose not parsed")
+		assert.is_true(
+			refused(
+				"missions=2\nstop_at=hub_mission\nafter_end=hub\nmission_end=lose",
+				"missions above 1 need mission_end complete or run_through; a lost mission ends the run"
+			),
+			"mission_end=lose with missions=2 not refused"
+		)
+	end)
+
 	-- Timeout quits from any state.
 	it("quits on timeout from any state", function()
 		load("timeout_s=50")
