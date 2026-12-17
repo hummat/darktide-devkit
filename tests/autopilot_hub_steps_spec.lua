@@ -320,6 +320,7 @@ describe("autopilot", function()
 		local talent_save = ap.sage.saves[1]
 		assert.is_true(
 			#ap.sage.saves == 1
+				and talent_save.character_id == "char-1"
 				and talent_save.info.layout == require(TALENT_TREE)
 				and talent_save.specialization == nil
 				and talent_save.info.node_tiers.d == 1

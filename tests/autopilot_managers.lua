@@ -425,9 +425,9 @@ return function(ap)
 				end,
 			},
 			talents = {
-				set_talents_v2 = function(_, _, talent_info, specialization_talent_info)
+				set_talents_v2 = function(_, _, character_id, talent_info, specialization_talent_info)
 					ap.sage.saves[#ap.sage.saves + 1] =
-						{ info = talent_info, specialization = specialization_talent_info }
+						{ character_id = character_id, info = talent_info, specialization = specialization_talent_info }
 					if ap.sage.save_error then
 						return settled(false, ap.sage.save_error)
 					end

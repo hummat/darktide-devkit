@@ -413,10 +413,10 @@ end
 -- (talent_builder_view.lua:94-140, validated by validate_talent_layouts). Presses go to the first
 -- node the builder allows until no point is left or no node allowed. The inventory saves only a
 -- valid selection (inventory_background_view.lua:781-800, is_talent_selection_valid) through
--- TalentsService.set_talents_v2 (:2731-2758; talents_service.lua:36-54 packs the tiers, saves them
--- with Characters.set_talents_v2 characters.lua:171-176 and has the profile synced), with the
--- preset's specialization talents when a preset is active (:2178-2209), and writes the active
--- preset (:2620-2676).
+-- TalentsService.set_talents_v2 with the operative's id (:2731-2758; talents_service.lua:36-56 packs
+-- the tiers, saves them with Characters.set_talents_v2 characters.lua:171-176 and has the profile
+-- synced), with the preset's specialization talents when a preset is active (:2178-2209), and
+-- writes the active preset (:2620-2676).
 local function _start_talents()
 	local talents = { step = "save", t = S.clock }
 	_talents = talents
@@ -480,7 +480,7 @@ local function _start_talents()
 		specialization = { layout = specialization_layout, node_tiers = specialization_tiers }
 	end
 	Managers.data_service.talents
-		:set_talents_v2(player, { layout = layout, node_tiers = tiers }, specialization)
+		:set_talents_v2(player, player:character_id(), { layout = layout, node_tiers = tiers }, specialization)
 		:next(function()
 			if preset then
 				local all = TalentLayoutParser.filter_layout_talents(

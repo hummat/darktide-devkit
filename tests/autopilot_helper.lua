@@ -87,7 +87,7 @@
 -- and the profile's archetype.name (mastery.lua:755-759).
 -- talents: TalentBuilderView node rules node_builder_view_base.lua:187-202,899-1062 and
 -- talent_builder_view.lua:1340-1387,1495-1519 (points are profile.talent_points in player mode),
--- archetype layouts layouts/*_tree.lua, TalentsService.set_talents_v2 talents_service.lua:36-54 as the
+-- archetype layouts layouts/*_tree.lua, TalentsService.set_talents_v2 talents_service.lua:36-56 as the
 -- inventory saves (inventory_background_view.lua:2731-2758), profile.selected_nodes profile_utils.lua:36-48.
 -- Decoding: InteracteeExtension.can_interact interactee_extension.lua:137, MinigameExtension.minigame/
 -- minigame_type minigame_extension.lua:108,104, MinigameBase.start/set_state/stop/is_completed/
