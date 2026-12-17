@@ -120,6 +120,9 @@ Usage: tools/autopilot.sh [options]
                          page and press Play; --mission-end complete ends it as an extraction. Needs
                          --stop-at hub_mission, --mission-end quit or complete and FullSoloOffline;
                          not with another hub mission start
+  --expedition-loot      in an expedition (--expedition-mission or --soloplay-mode expedition), pick up
+                         Tech Remnants through their interaction until --duration, then extract with
+                         them; fails when none was picked up. Needs --mission-end complete
   --havoc-reward         in the hub, after --contracts and before --buy-cosmetic, open the Havoc
                          terminal (operative level 30), log the weekly reward it presents (or that
                          it offers none) and continue it. Needs --stop-at hub or hub_mission
@@ -197,6 +200,7 @@ horde_mission=false
 horde_first_wave=false
 horde_waves=""
 expedition_mission=false
+expedition_loot=false
 havoc_reward=false
 exchange_offers=false
 kill_enemies=false
@@ -225,7 +229,7 @@ while [[ $# -gt 0 ]]; do
 		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
 		--board-circumstance | --soloplay-mode | --board-page | --board-category | --kill-enemies | --side-pickups | \
 		--board-campaign | --board-map | --horde-mission | --horde-first-wave | --horde-waves | --expedition-mission | \
-		--havoc-reward | --exchange-offers | --import-choices | --set) plan_options+=("$1") ;;&
+		--expedition-loot | --havoc-reward | --exchange-offers | --import-choices | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
 	--duration) duration="$2"; shift 2 ;;
@@ -268,6 +272,7 @@ while [[ $# -gt 0 ]]; do
 	--horde-first-wave) horde_first_wave=true; shift ;;
 	--horde-waves) horde_waves="$2"; shift 2 ;;
 	--expedition-mission) expedition_mission=true; shift ;;
+	--expedition-loot) expedition_loot=true; shift ;;
 	--havoc-reward) havoc_reward=true; shift ;;
 	--exchange-offers) exchange_offers=true; shift ;;
 	--kill-enemies) kill_enemies=true; shift ;;
@@ -399,6 +404,11 @@ if [[ "$soloplay_mode" == expedition ]]; then
 	[[ "$stop_at" == mission || "$stop_at" == hub_mission ]] ||
 		die "--soloplay-mode expedition needs --stop-at mission or hub_mission"
 	[[ "$mission_end" != run_through ]] || die "--soloplay-mode expedition needs --mission-end quit or complete"
+fi
+if [[ "$expedition_loot" == true ]]; then
+	[[ "$expedition_mission" == true || "$soloplay_mode" == expedition ]] ||
+		die "--expedition-loot needs --expedition-mission or --soloplay-mode expedition"
+	[[ "$mission_end" == complete ]] || die "--expedition-loot needs --mission-end complete"
 fi
 if [[ -n "$create_operative" ]]; then
 	[[ "$create_operative" =~ ^($ARCHETYPES)$ ]] ||
@@ -571,6 +581,7 @@ else
 		printf 'horde_first_wave=%s\n' "$horde_first_wave"
 		[[ -z "$horde_waves" ]] || printf 'horde_waves=%s\n' "$horde_waves"
 		printf 'expedition_mission=%s\n' "$expedition_mission"
+		[[ "$expedition_loot" == false ]] || printf 'expedition_loot=true\n'
 		printf 'havoc_reward=%s\n' "$havoc_reward"
 		printf 'exchange_offers=%s\n' "$exchange_offers"
 		printf 'kill_enemies=%s\n' "$kill_enemies"

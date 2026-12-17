@@ -89,6 +89,17 @@ class RunnerOptionTest(unittest.TestCase):
         )
         self.assertIn("--missions above 1 needs --mission-end complete or run_through; a lost mission ends", stderr)
 
+    def test_expedition_loot(self):
+        for args, message in (
+            (
+                ("--mission-end", "complete"),
+                "--expedition-loot needs --expedition-mission or --soloplay-mode expedition",
+            ),
+            (("--soloplay-mode", "expedition"), "--expedition-loot needs --mission-end complete"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(message, self.refused("--expedition-loot", *args))
+
     def test_missions_not_a_count(self):
         self.assertIn("--missions takes a number from 1", self.refused("--missions", "0"))
 
@@ -349,6 +360,10 @@ class PlanTest(unittest.TestCase):
 
     def test_mission_end_lose_key(self):
         self.assertIn("mission_end=lose", self.plan("--mission-end", "lose", "--after-end", "main_menu"))
+
+    def test_expedition_loot_key(self):
+        lines = self.plan("--soloplay-mode", "expedition", "--mission-end", "complete", "--expedition-loot")
+        self.assertIn("expedition_loot=true", lines)
 
     def test_horde_first_wave_key(self):
         lines = self.plan("--stop-at", "hub_mission", "--horde-mission", "--horde-first-wave")

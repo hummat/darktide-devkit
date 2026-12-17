@@ -419,6 +419,28 @@ local function _run_through(dt)
 	end
 end
 
+-- The opening's walk to its checkpoint: in an expedition the player picks up the nearest small Tech
+-- Remnant first (extras.expedition_pickup); otherwise the protected players follow the main path,
+-- in Havoc doing the objective work beside it. hold keeps the players where they are instead.
+local function _walk_to_checkpoint(dt, unit, expedition, hold)
+	if expedition and _run_extras.expedition_pickup(unit) then
+		return
+	end
+
+	MainPathQueries = MainPathQueries or require("scripts/utilities/main_path_queries")
+	if not _run_through_t then
+		if not MainPathQueries.is_main_path_registered() then
+			return
+		end
+		_start_run_through()
+	end
+	_protect_players()
+	if not _free_disabled_players() and not hold and (expedition or not _run_extras.step()) then
+		_advance_path(dt, not expedition and MISSION.HAVOC_OPENING_SPEED)
+		_teleport_blocked_bots()
+	end
+end
+
 -- Opening smoke tests quit at a gameplay checkpoint. Nothing in this path pushes stalled
 -- objectives, completes the game mode or writes a reward.
 local function _run_opening(dt, elapsed)
@@ -453,25 +475,46 @@ local function _run_opening(dt, elapsed)
 		_quit("failed: opening: " .. missing)
 		return
 	end
-	if not unit then
-		return
+	if unit then
+		_walk_to_checkpoint(dt, unit, expedition)
 	end
-	if expedition and _run_extras.expedition_pickup(unit) then
-		return
-	end
+end
 
-	MainPathQueries = MainPathQueries or require("scripts/utilities/main_path_queries")
-	if not _run_through_t then
-		if not MainPathQueries.is_main_path_registered() then
-			return
+-- expedition_loot: until duration_s the player picks up Tech Remnants as the opening does, walking
+-- the main path only until the expedition counts the first (the team's small loot,
+-- expedition_loot_handler.lua:356-408,480-482); then mission_end=complete extracts. Small loot is
+-- stashed at once (base_expedition_template.lua:460-467), so the extraction's report carries it
+-- (game_mode_expedition.lua:704-718). True while the loot phase holds the end back.
+local function _run_expedition_loot(dt, elapsed)
+	if _game_mode_name() ~= "expedition" then
+		_quit("failed: expedition_loot: expected expedition")
+		return true
+	end
+	local manager = Managers.state.game_mode
+	if manager:end_conditions_met() then
+		_quit("failed: expedition_loot: the mission ended before the extraction (" .. _mission_outcome .. ")")
+		return true
+	end
+	local loot = manager:game_mode():get_loot_handler():collected_team_loot_by_type("small")
+	if elapsed >= S.plan.duration_s then
+		if loot == 0 then
+			_quit(string.format("failed: expedition_loot: no loot picked up within %d s", S.plan.duration_s))
+			return true
 		end
-		_start_run_through()
+		_log(
+			string.format(
+				"expedition loot before the extraction: pickups=%d team small loot=%d",
+				_run_extras.loot_pickups(),
+				loot
+			)
+		)
+		return false
 	end
-	_protect_players()
-	if not _free_disabled_players() and (expedition or not _run_extras.step()) then
-		_advance_path(dt, not expedition and MISSION.HAVOC_OPENING_SPEED)
-		_teleport_blocked_bots()
+	local unit = _local_player_unit()
+	if unit then
+		_walk_to_checkpoint(dt, unit, true, loot > 0)
 	end
+	return true
 end
 
 -- Game modes whose end conditions report a loss: GameModeCoopCompleteObjective (board, Havoc and
@@ -527,7 +570,9 @@ local function _run_mission(dt)
 		end
 	end
 
-	if elapsed < S.plan.duration_s then
+	if S.plan.expedition_loot and not _completion_requested and _run_expedition_loot(dt, elapsed) then
+		return
+	elseif elapsed < S.plan.duration_s then
 		return
 	elseif S.plan.mission_end == "run_through" then
 		-- Runs on after a forced completion to report its outcome.

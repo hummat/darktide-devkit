@@ -195,6 +195,19 @@ describe("autopilot", function()
 		)
 	end)
 
+	-- expedition_loot needs an expedition and its extraction.
+	it("refuses expedition_loot plans it cannot run", function()
+		for plan, refusal in pairs({
+			["expedition_loot=true\nmission_end=complete"] = "expedition_loot needs expedition_mission or "
+				.. "soloplay_mode=expedition",
+			["soloplay_mode=expedition\nexpedition_loot=true"] = "expedition_loot needs mission_end=complete",
+			["soloplay_mode=expedition\nmission_end=complete\nexpedition_loot=yes"] = "invalid expedition_loot "
+				.. "(use true or false)",
+		}) do
+			assert.is_true(refused(plan, refusal), "not refused: " .. refusal)
+		end
+	end)
+
 	-- Timeout quits from any state.
 	it("quits on timeout from any state", function()
 		load("timeout_s=50")

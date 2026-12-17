@@ -67,7 +67,7 @@ local Attack, DamageProfileTemplates, PlayerMovement
 -- scan_t, zone_t, holding: the last look, the last zone teleport and whether it held the player;
 -- decode: the minigame being solved, { unit, minigame, minigame_type, objective, done_t };
 -- side: side mission pickups collected by name; kills: kills by attack type, the bosses killed
--- and the attacks that left their target alive.
+-- and the attacks that left their target alive; loot_pickups: the Tech Remnants picked up.
 local state
 
 local function reset()
@@ -78,6 +78,7 @@ local function reset()
 		used = {},
 		side = {},
 		kills = { melee = 0, ranged = 0, bosses = {}, missed = 0 },
+		loot_pickups = 0,
 	}
 end
 reset()
@@ -534,7 +535,10 @@ local function step(only_objective)
 end
 
 -- Expedition small Tech Remnants use the stock pickup interaction. Visit the nearest
--- spawned remnant and wait a tick at it, then use it like any other mission interactable.
+-- spawned remnant and wait a tick at it, then use it like any other mission interactable. The
+-- pickup's on_pickup_func triggers event_expedition_loot_collected
+-- (expedition_loot_small_tier_1.lua:12-18), which the loot handler adds to the team's loot at once
+-- (expedition_loot_handler.lua:356-408), so the line after a pickup shows the game's own count.
 local function expedition_pickup(player_unit)
 	local pending = state.pending
 	if pending then
@@ -543,8 +547,16 @@ local function expedition_pickup(player_unit)
 		end
 		state.pending = nil
 		local extension = Unit.alive(pending.unit) and ScriptUnit.has_extension(pending.unit, "interactee_system")
-		if extension then
-			interact(player_unit, pending.unit, extension)
+		if extension and interact(player_unit, pending.unit, extension) then
+			state.loot_pickups = state.loot_pickups + 1
+			local loot_handler = Managers.state.game_mode:game_mode():get_loot_handler()
+			_log(
+				string.format(
+					"picked up %s (team small loot %d)",
+					pending.name,
+					loot_handler:collected_team_loot_by_type("small")
+				)
+			)
 		end
 		return true
 	elseif state.scan_t and S.clock - state.scan_t < SCAN_INTERVAL_S then
@@ -569,7 +581,7 @@ local function expedition_pickup(player_unit)
 	end
 
 	state.used[target] = true
-	state.pending = { unit = target, t = S.clock }
+	state.pending = { unit = target, t = S.clock, name = Unit.get_data(target, "pickup_type") }
 	Component = Component or require("scripts/utilities/component")
 	teleport_to(target)
 	return true
@@ -628,6 +640,9 @@ local M = {
 	kill_enemies = kill_enemies,
 	hold_capture_zone = hold_capture_zone,
 	expedition_pickup = expedition_pickup,
+	loot_pickups = function()
+		return state.loot_pickups
+	end,
 	opening_objective = function()
 		return state.opening_objective
 	end,

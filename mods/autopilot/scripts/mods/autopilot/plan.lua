@@ -48,6 +48,7 @@ local PLAN_KEYS = {
 	"horde_first_wave",
 	"horde_waves",
 	"import_choices",
+	"expedition_loot",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
 -- fetches (contracts.lua:6-9 creates a missing contract), new operatives and the Havoc terminal's
@@ -162,7 +163,7 @@ local function _parse_value(key, text)
 	end
 	if key == "board_map" then
 		return text:match("^[a-z0-9_]+$")
-	elseif key == "horde_first_wave" then
+	elseif key == "horde_first_wave" or key == "expedition_loot" then
 		if text == "true" or text == "false" then
 			return text == "true"
 		end
@@ -378,6 +379,13 @@ local function _check_plan()
 	-- run-through follows one main path.
 	elseif S.plan.soloplay_mode == "expedition" and S.plan.mission_end == "run_through" then
 		S.plan_refusal = "soloplay_mode=expedition needs mission_end quit or complete"
+	-- The loot is picked up in an expedition and leaves with its extraction.
+	elseif S.raw_plan.expedition_loot and S.plan.expedition_loot == nil then
+		S.plan_refusal = "invalid expedition_loot (use true or false)"
+	elseif S.plan.expedition_loot and not (S.plan.expedition_mission or S.plan.soloplay_mode == "expedition") then
+		S.plan_refusal = "expedition_loot needs expedition_mission or soloplay_mode=expedition"
+	elseif S.plan.expedition_loot and S.plan.mission_end ~= "complete" then
+		S.plan_refusal = "expedition_loot needs mission_end=complete"
 	end
 end
 

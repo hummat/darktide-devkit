@@ -349,6 +349,65 @@ describe("autopilot", function()
 		end
 	end)
 
+	-- expedition_loot: the player picks up a Tech Remnant through its interaction, the game counts it
+	-- as the team's loot, and at duration_s the expedition is extracted; without loot the run fails.
+	it("expedition_loot picks up loot before the extraction and fails without", function()
+		local loot
+		local plan =
+			"soloplay_mode=expedition\nduration_s=30\nmission_end=complete\nexpedition_loot=true\ntimeout_s=2000"
+		local function into_expedition()
+			load(plan)
+			loot = 0
+			ap.scene.mode = {
+				get_loot_handler = function()
+					return {
+						collected_team_loot_by_type = function(_, kind)
+							return kind == "small" and loot or 0
+						end,
+					}
+				end,
+			}
+			ap.views.main_menu_view = true
+			run(6)
+			ap.views.main_menu_view, ap.game_mode_name, ap.player_unit = false, "expedition", {}
+		end
+
+		into_expedition()
+		ap.pickup_system = new_pickup_system({ "small_clip", "expedition_loot_small_tier_1" })
+		local remnant = ap.pickup_system._spawned_pickups[2]
+		-- The pickup's on_pickup_func counts a tier 1 remnant's value for the team.
+		remnant.interactee = new_interactee("expeditions_loot", function()
+			loot = loot + 10
+		end)
+		run(23)
+		assert.is_true(
+			ap.scene.stopped_target == remnant
+				and ap.completions == 0
+				and has_echo("autopilot: picked up expedition_loot_small_tier_1 (team small loot 10)"),
+			"Tech Remnant not picked up through its interaction, or extracted before duration"
+		)
+		run(28)
+		local before = echo_index("autopilot: expedition loot before the extraction: pickups=1 team small loot=10")
+		local extraction = echo_index("autopilot: completing the mission as an extraction")
+		assert.is_true(
+			ap.completions == 1
+				and ap.scene.completion_reason == "extracted"
+				and before
+				and extraction
+				and before < extraction,
+			"expedition with loot not extracted at duration"
+		)
+
+		into_expedition()
+		run(51)
+		assert.is_true(
+			ap.quits == 1
+				and ap.completions == 0
+				and has_echo("autopilot: quitting (failed: expedition_loot: no loot picked up within 30 s)"),
+			"expedition without loot not a failure"
+		)
+	end)
+
 	-- A lost run_through with after_end=main_menu leaves through the end-of-round screen and fails at
 	-- the main menu instead of quitting inside the finished mission.
 	it("a lost run_through with after_end=main_menu fails at the main menu", function()
