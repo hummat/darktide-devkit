@@ -310,6 +310,10 @@ describe("autopilot", function()
 		ap.sage.points, ap.sage.nodes = points, nodes or {}
 		ap.journey_ready = true
 	end
+	-- A node's selection as the game keeps it in the builder and the profile.
+	local function taken(tier)
+		return { tier = tier or 1, choice = 0 }
+	end
 	it("talents takes the allowed nodes in layout order and saves them", function()
 		run_talents(4)
 		run_hub_visit()
@@ -323,9 +327,9 @@ describe("autopilot", function()
 				and talent_save.character_id == "char-1"
 				and talent_save.info.layout == require(TALENT_TREE)
 				and talent_save.specialization == nil
-				and talent_save.info.node_tiers.d == 1
-				and talent_save.info.node_tiers.a == 1
-				and talent_save.info.node_tiers.c == 1
+				and talent_save.info.node_tiers.d.tier == 1
+				and talent_save.info.node_tiers.a.tier == 1
+				and talent_save.info.node_tiers.c.tier == 1
 				and not talent_save.info.node_tiers.e
 				and not talent_save.info.node_tiers.b,
 			"talents not saved as chosen"
@@ -336,7 +340,7 @@ describe("autopilot", function()
 				and has_echo("autopilot: quitting (hub checks done)"),
 			"talents hub run did not pass"
 		)
-		run_talents(2, { a = 1 })
+		run_talents(2, { a = taken() })
 		run_hub_visit()
 		assert.is_true(
 			table.concat(ap.sage.pressed, ",") == "d"
@@ -346,12 +350,31 @@ describe("autopilot", function()
 		)
 	end)
 
+	-- The game raises a taken node's tier in its selection table, and the synced profile holds new
+	-- tables: a second point on a two-tier node and the profile check compare tier and choice.
+	it("talents compares node selections by tier and choice", function()
+		local c = require(TALENT_TREE).nodes[6]
+		c.max_points = 2
+		finally(function()
+			c.max_points = 1
+		end)
+		run_talents(4)
+		run_hub_visit()
+		assert.is_true(
+			table.concat(ap.sage.pressed, ",") == "d,a,c,c"
+				and ap.sage.saves[1].info.node_tiers.c.tier == 2
+				and has_echo("autopilot: talents saved points=4/4 nodes=3 added=4")
+				and has_echo("autopilot: quitting (hub checks done)"),
+			"a second tier on a node or the profile's equal selections not accepted"
+		)
+	end)
+
 	-- Nothing to spend, a refused press or selection, a rejected save and a save the profile never
 	-- shows fail the run after the hub checks.
 	it("fails talents that cannot be spent or saved", function()
 		for _, case in ipairs({
-			{ 1, { a = 1 }, nil, "no points left, spent 1 of 1" },
-			{ 5, { d = 1, a = 1, c = 1 }, nil, "no node allowed with 2 points left" },
+			{ 1, { a = taken() }, nil, "no points left, spent 1 of 1" },
+			{ 5, { d = taken(), a = taken(), c = taken() }, nil, "no node allowed with 2 points left" },
 			{ 4, {}, "refuse", "view refused talent_d" },
 			{ 4, {}, "invalid", "view refused the selection" },
 			{ 4, {}, "save_error", "save failed (500)" },

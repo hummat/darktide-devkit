@@ -88,9 +88,16 @@ local function _count_keys(map)
 	return n
 end
 
+-- A node's selection is a { tier, choice } table, in the builder's tiers
+-- (node_builder_view_base.lua:1095-1100) and in profile.selected_nodes (talent_layout_parser.lua:89-92),
+-- so selections compare by those two values; an unselected node is nil.
+local function _same_selection(a, b)
+	return a == b or (a and b and a.tier == b.tier and (a.choice or 0) == (b.choice or 0)) or false
+end
+
 local function _same_tiers(a, b)
-	for name, tier in pairs(a) do
-		if b[name] ~= tier then
+	for name, selection in pairs(a) do
+		if not _same_selection(b[name], selection) then
 			return false
 		end
 	end
@@ -449,9 +456,10 @@ local function _start_talents()
 		if not widget then
 			break
 		end
-		local tier = tiers[widget.name]
+		-- The press raises the selection's tier in place (node_builder_view_base.lua:1095-1100).
+		local tier = view:_node_tiers_by_widget(widget)
 		view:_on_node_widget_left_pressed(widget)
-		if tiers[widget.name] == tier then
+		if view:_node_tiers_by_widget(widget) == tier then
 			return _talents_failed("view refused " .. tostring(widget.content.node_data.talent))
 		end
 		added = added + 1

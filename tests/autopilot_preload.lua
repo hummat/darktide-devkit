@@ -324,7 +324,8 @@ return function(ap)
 	-- The talent builder's node rules in short (node_builder_view_base.lua:187-202,899-1062;
 	-- talent_builder_view.lua:1378-1387,1495-1519): points from profile.talent_points, a node is available
 	-- when the points cover it, no other node of its exclusive group is taken and a parent is the start
-	-- or taken; two nodes on one ability slot conflict.
+	-- or taken; two nodes on one ability slot conflict. A node's selection is a { tier, choice } table
+	-- that a press raises in place (node_builder_view_base.lua:1025-1037,1076-1100).
 	package.preload["scripts/ui/views/talent_builder_view/talent_builder_view"] = function()
 		local View = { NODE_STATUS = { locked = "locked", available = "available" } }
 		View.__index = View
@@ -341,7 +342,8 @@ return function(ap)
 		function View:_node_points_spent()
 			local spent = 0
 			for _, node in ipairs(self._active_layout.nodes) do
-				spent = spent + (self._node_widget_tiers[node.widget_name] or 0) * node.cost
+				local selection = self._node_widget_tiers[node.widget_name]
+				spent = spent + (selection and selection.tier or 0) * node.cost
 			end
 			return spent
 		end
@@ -349,7 +351,8 @@ return function(ap)
 			return self:_max_layout_points() - self:_node_points_spent()
 		end
 		function View:_node_tiers_by_widget(widget)
-			return self._node_widget_tiers[widget.name] or 0, widget.content.node_data.max_points
+			local selection = self._node_widget_tiers[widget.name]
+			return selection and selection.tier or 0, widget.content.node_data.max_points
 		end
 		function View:_node_availability_status(node)
 			local tiers, group = self._node_widget_tiers, node.requirements.exclusive_group
@@ -381,16 +384,21 @@ return function(ap)
 				return
 			end
 			ap.sage.pressed[#ap.sage.pressed + 1] = widget.name
-			self._node_widget_tiers[widget.name] = (self._node_widget_tiers[widget.name] or 0) + 1
+			local tiers = self._node_widget_tiers
+			tiers[widget.name] = tiers[widget.name] or { tier = 0 }
+			tiers[widget.name].tier = tiers[widget.name].tier + 1
+			tiers[widget.name].choice = 0
 		end
 		return View
 	end
 	package.preload["scripts/ui/views/talent_builder_view/utilities/talent_layout_parser"] = function()
 		return {
+			-- Copies the layout's selections (talent_layout_parser.lua:176-193, table.clone_instance).
 			filter_layout_talents = function(profile, _, selected_nodes, out)
 				out = out or {}
 				for _, node in ipairs(require(profile.archetype.talent_layout_file_path).nodes) do
-					out[node.widget_name] = selected_nodes[node.widget_name]
+					local selection = selected_nodes[node.widget_name]
+					out[node.widget_name] = selection and { tier = selection.tier, choice = selection.choice }
 				end
 				return out
 			end,
@@ -401,7 +409,8 @@ return function(ap)
 			node_points_spent = function(layout, selected_nodes)
 				local spent = 0
 				for _, node in ipairs(layout.nodes) do
-					spent = spent + (selected_nodes[node.widget_name] or 0) * node.cost
+					local selection = selected_nodes[node.widget_name]
+					spent = spent + (selection and selection.tier or 0) * node.cost
 				end
 				return spent
 			end,
