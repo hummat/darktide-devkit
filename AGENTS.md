@@ -23,6 +23,11 @@ Shared Darktide dev tools for BetterBots (`../BetterBots`), Hadron's Blessing
   FullSolo and this repo, `.github/workflows/darktide-engine-drift.yml` for all four repos); the
   callers use `@main`, so a change here reaches them on their next run. Patch procedure and
   per-repo pins: `docs/game-updates.md`.
+- Aim for source and test files under 1,000 lines. Split a file that approaches 2,000 lines,
+  unless every split would be brittle, painful or arbitrary. Between the two, split only where a
+  clean seam exists, such as a feature, a data table or a group of specs with their own fixtures.
+  LuaJIT caps a function at 200 locals and 60 upvalues, and a file's top level counts as one
+  function; a large module can hit these limits first.
 - Check: `make check` (format, then lint: luajit parse, luacheck, ruff and shellcheck; LuaLS,
   pyright, busted on LuaJIT and pytest, then `make engine-check` against `../Darktide-Source-Code`).
   `make check-ci` checks formatting without applying it; `uv sync --group dev` installs the Python
