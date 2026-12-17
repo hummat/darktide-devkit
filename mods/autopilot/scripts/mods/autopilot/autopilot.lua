@@ -167,8 +167,8 @@ function mod.on_game_state_changed(status, state)
 	end
 
 	if status == "exit" and state == "GameplayStateRun" then
-		if S.plan.horde_first_wave then
-			_quit("failed: horde_first_wave: mission ended before first-wave proof")
+		if S.plan.horde_first_wave or S.plan.horde_waves then
+			modules.horde.mission_ended()
 			return
 		elseif S.plan.mission_end == "opening" then
 			_quit("failed: opening: mission ended before the checkpoint")
@@ -192,7 +192,7 @@ if S.plan then
 	modules.plan.check_plan()
 	if S.plan.stop_at == "mission" or S.plan.stop_at == "hub_mission" then
 		mod:hook_require(MISSION.GAMEPLAY_STATE_RUN_PATH, mission.hook_gameplay_run)
-		if S.plan.horde_first_wave then
+		if S.plan.horde_first_wave or S.plan.horde_waves then
 			modules.horde.hook_horde_movement()
 		elseif S.plan.mission_end == "run_through" or (S.plan.mission_end == "opening" and S.plan.havoc_mission) then
 			mod:hook_require(MISSION.OBJECTIVE_SYSTEM_PATH, mission.hook_objectives)

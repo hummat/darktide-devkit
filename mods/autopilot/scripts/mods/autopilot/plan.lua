@@ -46,6 +46,7 @@ local PLAN_KEYS = {
 	"exchange_offers",
 	"board_map",
 	"horde_first_wave",
+	"horde_waves",
 	"import_choices",
 }
 -- Plan keys whose steps change the account: purchases, blessings, talents, penance claims, contract
@@ -67,8 +68,10 @@ local ACCOUNT_KEYS = {
 	"havoc_reward",
 	"import_choices",
 }
--- Keys that take a whole number from 1; contract_reroll has no default and stays unset.
-local PLAN_COUNTS = { contract_reroll = true, missions = true }
+-- Keys that take a whole number from 1; contract_reroll and horde_waves have no default and stay unset.
+local PLAN_COUNTS = { contract_reroll = true, missions = true, horde_waves = true }
+-- A Mortis Trial plays one island (game_mode_survival.lua:129) of 12 waves (hordes_mode_settings.lua:6).
+local TRIAL_WAVES = 12
 -- Archetype names (archetype_settings.lua:3-22; archetypes.lua:6-22 names each archetype after its
 -- settings file); a backend character's archetype is one of them (profiles_service.lua:47-51).
 local ARCHETYPE_NAMES = {
@@ -335,6 +338,12 @@ local function _check_plan()
 		S.plan_refusal = "invalid horde_first_wave (use true or false)"
 	elseif S.plan.horde_first_wave and (not S.plan.horde_mission or S.plan.mission_end ~= "quit") then
 		S.plan_refusal = "horde_first_wave needs horde_mission and mission_end=quit"
+	elseif S.raw_plan.horde_waves and not (S.plan.horde_waves and S.plan.horde_waves <= TRIAL_WAVES) then
+		S.plan_refusal = "invalid horde_waves (use a whole number from 1 to " .. TRIAL_WAVES .. ")"
+	elseif S.plan.horde_waves and S.plan.horde_first_wave then
+		S.plan_refusal = "horde_waves and horde_first_wave both play the Mortis Trial; pick one"
+	elseif S.plan.horde_waves and (not S.plan.horde_mission or S.plan.mission_end ~= "quit") then
+		S.plan_refusal = "horde_waves needs horde_mission and mission_end=quit"
 	elseif (S.plan.horde_mission or S.plan.expedition_mission) and S.plan.mission_end == "run_through" then
 		S.plan_refusal = starts[1] .. " needs mission_end quit or complete"
 	-- The Special Assignments page lists story missions only (view_element_campaign_mission_list.lua:19-26).

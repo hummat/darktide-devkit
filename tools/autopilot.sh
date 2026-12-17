@@ -110,6 +110,10 @@ Usage: tools/autopilot.sh [options]
                          FullSoloOffline; not with another hub mission start
   --horde-first-wave     with --horde-mission, quit once the first Mortis Trials wave starts.
                          Needs --mission-end quit
+  --horde-waves N        with --horde-mission, play the Mortis Trial until N waves (1 to 12) are
+                         completed: pick the first card of every boon choice, assist the waves and
+                         hold the player in active capture zones. Needs --mission-end quit; not
+                         with --horde-first-wave
   --expedition-mission   start each hub mission from the expedition terminal instead of SoloPlay's
                          menu: select an unlocked node with a mission on the highest unlocked danger
                          page and press Play; --mission-end complete ends it as an extraction. Needs
@@ -190,6 +194,7 @@ board_campaign=""
 board_map=""
 horde_mission=false
 horde_first_wave=false
+horde_waves=""
 expedition_mission=false
 havoc_reward=false
 exchange_offers=false
@@ -218,7 +223,7 @@ while [[ $# -gt 0 ]]; do
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
 		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
 		--board-circumstance | --soloplay-mode | --board-page | --board-category | --kill-enemies | --side-pickups | \
-		--board-campaign | --board-map | --horde-mission | --horde-first-wave | --expedition-mission | \
+		--board-campaign | --board-map | --horde-mission | --horde-first-wave | --horde-waves | --expedition-mission | \
 		--havoc-reward | --exchange-offers | --import-choices | --set) plan_options+=("$1") ;;&
 	--timeout) timeout="$2"; shift 2 ;;
 	--stop-at) stop_at="$2"; shift 2 ;;
@@ -260,6 +265,7 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--horde-mission) horde_mission=true; shift ;;
 	--horde-first-wave) horde_first_wave=true; shift ;;
+	--horde-waves) horde_waves="$2"; shift 2 ;;
 	--expedition-mission) expedition_mission=true; shift ;;
 	--havoc-reward) havoc_reward=true; shift ;;
 	--exchange-offers) exchange_offers=true; shift ;;
@@ -357,6 +363,11 @@ if [[ "$mission_end" == opening ]]; then
 fi
 [[ "$horde_first_wave" == false || "$horde_mission" == true ]] || die "--horde-first-wave needs --horde-mission"
 [[ "$horde_first_wave" == false || "$mission_end" == quit ]] || die "--horde-first-wave needs --mission-end quit"
+# A Mortis Trial plays one island of 12 waves.
+[[ -z "$horde_waves" || "$horde_waves" =~ ^([1-9]|1[0-2])$ ]] || die "--horde-waves takes a number from 1 to 12"
+[[ -z "$horde_waves" || "$horde_mission" == true ]] || die "--horde-waves needs --horde-mission"
+[[ -z "$horde_waves" || "$mission_end" == quit ]] || die "--horde-waves needs --mission-end quit"
+[[ -z "$horde_waves" || "$horde_first_wave" == false ]] || die "--horde-waves and --horde-first-wave exclude each other"
 # A Mortis Trial ends with its waves and an expedition builds its levels as it goes: no main path to run through.
 [[ "$horde_mission" == false || "$mission_end" != run_through ]] ||
 	die "--horde-mission needs --mission-end quit or complete"
@@ -555,6 +566,7 @@ else
 		[[ -z "$board_map" ]] || printf 'board_map=%s\n' "$board_map"
 		printf 'horde_mission=%s\n' "$horde_mission"
 		printf 'horde_first_wave=%s\n' "$horde_first_wave"
+		[[ -z "$horde_waves" ]] || printf 'horde_waves=%s\n' "$horde_waves"
 		printf 'expedition_mission=%s\n' "$expedition_mission"
 		printf 'havoc_reward=%s\n' "$havoc_reward"
 		printf 'exchange_offers=%s\n' "$exchange_offers"

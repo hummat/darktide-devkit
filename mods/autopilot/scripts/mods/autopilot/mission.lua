@@ -11,7 +11,7 @@ local _state_report_done
 local HUB, _start_mission_from_hub
 local _cosmetic
 local _run_extras
-local _run_first_wave
+local _run_horde
 
 local _completion_requested
 local _invulnerable_applied
@@ -479,8 +479,8 @@ local function _run_mission(dt)
 	if elapsed and S.plan.invulnerable and not _invulnerable_applied then
 		_make_player_invulnerable()
 	end
-	if S.plan.horde_first_wave then
-		_run_first_wave(elapsed)
+	if S.plan.horde_first_wave or S.plan.horde_waves then
+		_run_horde(elapsed)
 		return
 	elseif not elapsed then
 		return
@@ -680,7 +680,7 @@ function M.init(run_state, modules)
 	_start_mission_from_hub = modules.hub.start_mission_from_hub
 	_cosmetic = modules.cosmetics
 	_run_extras = modules.extras
-	_run_first_wave = modules.horde.run_first_wave
+	_run_horde = modules.horde.run
 end
 
 return M

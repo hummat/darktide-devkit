@@ -9,7 +9,8 @@ local MISSION
 -- mission_end=run_through work beside the path: objective interactions, objective zones, material
 -- pickups near the player, with kill_enemies and side_pickups the player's kills and the side
 -- mission's pickups, and the run's summary. _run_extras.step() returns true while the player
--- is held at an objective, so the path waits.
+-- is held at an objective, so the path waits; horde_waves holds the player in a Mortis Trial's
+-- capture zones with hold_capture_zone.
 -- The autopilot's own distances and waits; the game has no such rule.
 local MATERIAL_RADIUS_SQ = 20 * 20 -- material pickups this close to the player are collected
 local INTERACT_RADIUS_SQ = 25 * 25 -- objective interactables this close are used
@@ -208,6 +209,7 @@ end
 -- through the game mode's physics-safe teleport (player_movement.lua:5-9).
 local function teleport_to(unit)
 	PlayerMovement = PlayerMovement or require("scripts/utilities/player_movement")
+	NavQueries = NavQueries or require("scripts/utilities/nav_queries")
 	local position = Unit.world_position(unit, 1)
 	local target = NavQueries.position_on_mesh(Managers.state.nav_mesh:nav_world(), position, 2, 2) or position
 	target.z = target.z + 0.5
@@ -395,6 +397,27 @@ local function acted(records)
 	end
 end
 
+-- Holds the player in the objective's active capture zone, if it has one (MissionObjectiveZoneSystem.
+-- current_active_zone mission_objective_zone_system.lua:227-239). A capture zone counts the human
+-- players inside its volume (mission_objective_zone_capture_extension.lua:344-386), so the player
+-- stands in it, at the zone unit, until the zone ends; the objective's progression is its timer.
+-- Returns whether it holds the player, and the objective's active zone.
+local function hold_capture_zone(objective)
+	local zone_system = Managers.state.extension:system("mission_objective_zone_system")
+	local zone = zone_system:current_active_zone(objective:name(), objective:group_id())
+	if not (zone and zone:is_capture_zone()) then
+		return false, zone
+	end
+	if state.zone ~= zone or S.clock - state.zone_t >= ZONE_TELEPORT_S then
+		if state.zone ~= zone then
+			_log("entering the capture zone of " .. objective:name())
+		end
+		state.zone, state.zone_t = zone, S.clock
+		teleport_to(zone:unit())
+	end
+	return true, zone
+end
+
 local function step(only_objective)
 	local player_unit = _local_player_unit()
 	if not player_unit then
@@ -403,7 +426,6 @@ local function step(only_objective)
 
 	-- Game modules; DMF mods share the game's require.
 	Component = Component or require("scripts/utilities/component")
-	NavQueries = NavQueries or require("scripts/utilities/nav_queries")
 	Pickups = Pickups or require("scripts/settings/pickup/pickups")
 	Breed = Breed or require("scripts/utilities/breed")
 	local records = {}
@@ -474,22 +496,10 @@ local function step(only_objective)
 		return false
 	end
 
-	-- The active zone of each open main objective (MissionObjectiveZoneSystem.current_active_zone
-	-- mission_objective_zone_system.lua:227-239). A capture zone counts the human players inside
-	-- its volume (mission_objective_zone_capture_extension.lua:344-386), so the player stands in
-	-- it, at the zone unit, until the zone ends; the objective's progression is its timer.
-	local zone_system = Managers.state.extension:system("mission_objective_zone_system")
 	for _, record in ipairs(records) do
 		local objective = record.objective
-		local zone = zone_system:current_active_zone(objective:name(), objective:group_id())
-		if zone and zone:is_capture_zone() then
-			if state.zone ~= zone or S.clock - state.zone_t >= ZONE_TELEPORT_S then
-				if state.zone ~= zone then
-					_log("entering the capture zone of " .. objective:name())
-				end
-				state.zone, state.zone_t = zone, S.clock
-				teleport_to(zone:unit())
-			end
+		local held, zone = hold_capture_zone(objective)
+		if held then
 			state.holding = true
 			return true
 		elseif zone and zone:is_scanning_zone() and scan(zone, objective:name()) then
@@ -561,7 +571,6 @@ local function expedition_pickup(player_unit)
 	state.used[target] = true
 	state.pending = { unit = target, t = S.clock }
 	Component = Component or require("scripts/utilities/component")
-	NavQueries = NavQueries or require("scripts/utilities/nav_queries")
 	teleport_to(target)
 	return true
 end
@@ -617,6 +626,7 @@ local M = {
 	summary = summary,
 	reset = reset,
 	kill_enemies = kill_enemies,
+	hold_capture_zone = hold_capture_zone,
 	expedition_pickup = expedition_pickup,
 	opening_objective = function()
 		return state.opening_objective

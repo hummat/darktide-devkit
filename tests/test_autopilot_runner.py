@@ -227,6 +227,19 @@ class RunnerOptionTest(unittest.TestCase):
                 )
                 self.assertIn("--horde-first-wave needs --mission-end quit", stderr)
 
+    def test_horde_waves(self):
+        horde = ("--stop-at", "hub_mission", "--horde-mission")
+        for args, message in (
+            (("--stop-at", "hub_mission", "--horde-waves", "3"), "--horde-waves needs --horde-mission"),
+            ((*horde, "--horde-waves", "3", "--mission-end", "complete"), "--horde-waves needs --mission-end quit"),
+            ((*horde, "--horde-waves", "3", "--horde-first-wave"), "--horde-waves and --horde-first-wave exclude"),
+            ((*horde, "--horde-waves", "0"), "--horde-waves takes a number from 1 to 12"),
+            ((*horde, "--horde-waves", "13"), "--horde-waves takes a number from 1 to 12"),
+            ((*horde, "--horde-waves", "three"), "--horde-waves takes a number from 1 to 12"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(message, self.refused(*args))
+
     def test_board_campaign(self):
         for args, message in (
             (("--board-campaign", "spillway"), "--board-campaign needs --board-mission"),
@@ -331,6 +344,11 @@ class PlanTest(unittest.TestCase):
     def test_horde_first_wave_key(self):
         lines = self.plan("--stop-at", "hub_mission", "--horde-mission", "--horde-first-wave")
         self.assertIn("horde_first_wave=true", lines)
+
+    def test_horde_waves_key(self):
+        lines = self.plan("--stop-at", "hub_mission", "--horde-mission", "--horde-waves", "3")
+        self.assertIn("horde_waves=3", lines)
+        self.assertNotIn("horde_waves=", "\n".join(self.plan("--stop-at", "hub_mission", "--horde-mission")))
 
     def test_import_choices_key(self):
         lines = self.plan("--stop-at", "main_menu", "--import-choices", "import,keep")
