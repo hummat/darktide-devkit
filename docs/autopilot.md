@@ -112,3 +112,15 @@ mode's `[Log end] present` line.
 Other mods can read the run state through `get_mod("autopilot")`: `is_active()`,
 `plan_value(key)` and `mission_elapsed_s()` (seconds since the mission settled, nil outside a
 mission).
+
+The mod's entry file `mods/autopilot/scripts/mods/autopilot/autopilot.lua` loads the feature modules
+beside it with DMF's `mod:io_dofile`: `util`, `plan` (plan keys, parsing, refusals), `menu` (title,
+main menu, `select_archetype`, `create_operative`), `shop` (purchases, equip, craft, blessings), `hub`
+(hub checks, contracts, talents, mission start from the hub), `cosmetics`, `penances`, `board`
+(mission board, Havoc, Mortis and expedition terminals), `mission` (mission end actions, run-through,
+after_end), `extras` (work beside the run-through) and `horde`. Each module returns a table with an
+`init(state, modules)` that the entry calls once all are loaded; state the modules share lives in
+the entry's `S` table. LuaJIT allows at most 200 locals and 60 upvalues per function, a file's main
+chunk included, so a new feature goes into its own module or the one it belongs to rather than into
+the entry. The specs follow the same split (`tests/autopilot_<module>_spec.lua`) over the mocks in
+`tests/autopilot_helper.lua`, `autopilot_preload.lua` and `autopilot_managers.lua`.

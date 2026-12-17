@@ -59,7 +59,7 @@ It reads the Lua files your repo tracks in git, collects each `scripts/...` modu
 
 ## Development
 
-`make check` formats the Lua and Python files, lints them ([LuaJIT](https://luajit.org/) parse of the mods, [luacheck](https://github.com/lunarmodules/luacheck), ruff, shellcheck on `tools/autopilot.sh`), runs lua-language-server and pyright, runs `tests/autopilot_spec.lua` with busted on LuaJIT and the Python tests with pytest, and ends with `make engine-check` against `../Darktide-Source-Code` (`DARKTIDE_SOURCE=` overrides it). `make check-ci` checks the formatting instead of applying it, and `uv sync --group dev` installs ruff, pyright and pytest. What to do after a game patch is in [docs/game-updates.md](docs/game-updates.md), and which uses of DLC classes the tools allow in [docs/dlc-classes.md](docs/dlc-classes.md).
+`make check` formats the Lua and Python files, lints them ([LuaJIT](https://luajit.org/) parse of the mods, [luacheck](https://github.com/lunarmodules/luacheck), ruff, shellcheck on `tools/autopilot.sh`), runs lua-language-server and pyright, runs the `tests/autopilot_*_spec.lua` specs with busted on LuaJIT and the Python tests with pytest, and ends with `make engine-check` against `../Darktide-Source-Code` (`DARKTIDE_SOURCE=` overrides it). `make check-ci` checks the formatting instead of applying it, and `uv sync --group dev` installs ruff, pyright and pytest. What to do after a game patch is in [docs/game-updates.md](docs/game-updates.md), and which uses of DLC classes the tools allow in [docs/dlc-classes.md](docs/dlc-classes.md).
 
 ## License
 
