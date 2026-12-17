@@ -246,7 +246,7 @@ resets[#resets + 1] = function()
 end
 -- talents: the operative's talent points and class tree nodes (profile.selected_nodes), the nodes
 -- the builder's presses took in order, saves, whether the builder refuses a press or the selection,
--- a save rejection and whether the saved talents reach the profile.
+-- a save rejection, whether the saved talents reach the profile and the nodes it shows instead.
 resets[#resets + 1] = function()
 	ap.sage = {
 		points = 0,
@@ -257,6 +257,7 @@ resets[#resets + 1] = function()
 		invalid = false,
 		save_error = nil,
 		no_sync = false,
+		shown = nil,
 	}
 end
 -- select_archetype: the characters as the backend lists them, in an order unlike the main menu's

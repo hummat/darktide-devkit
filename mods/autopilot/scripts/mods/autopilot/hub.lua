@@ -104,6 +104,33 @@ local function _same_tiers(a, b)
 	return _count_keys(a) == _count_keys(b)
 end
 
+-- The nodes whose selection differs between saved and shown, in layout order, as
+-- name:saved->shown (the tier, 0 when not selected; tier/c<choice> when only the choices differ),
+-- the first TALENT_DIFF_SHOWN and the count of the rest.
+local TALENT_DIFF_SHOWN = 8
+local function _tier_diff(layout, saved, shown)
+	local parts, n = {}, 0
+	for _, node in ipairs(layout.nodes) do
+		local name = node.widget_name
+		local a, b = saved[name], shown[name]
+		if not _same_selection(a, b) then
+			n = n + 1
+			if n <= TALENT_DIFF_SHOWN then
+				local choices = a and b and a.tier == b.tier
+				local function side(selection)
+					local tier = selection and selection.tier or 0
+					return choices and string.format("%d/c%d", tier, selection.choice or 0) or tostring(tier)
+				end
+				parts[#parts + 1] = string.format("%s:%s->%s", name, side(a), side(b))
+			end
+		end
+	end
+	if n > TALENT_DIFF_SHOWN then
+		parts[#parts + 1] = string.format("%d more", n - TALENT_DIFF_SHOWN)
+	end
+	return table.concat(parts, ", ")
+end
+
 -- The class tree's nodes of a profile as the talent builder reads them without a preset
 -- (talent_builder_view.lua:113-124: profile.selected_nodes by layout node; filled from the
 -- character's vocation.talents, profile_utils.lua:36-48,651-710).
@@ -536,11 +563,12 @@ local function _run_talents()
 		elseif S.clock - talents.t >= TALENTS.SYNC_WAIT_S then
 			_talents_failed(
 				string.format(
-					"profile shows nodes=%d after %d s, saved nodes=%d points=%d",
+					"profile shows nodes=%d after %d s, saved nodes=%d points=%d; saved->shown %s",
 					_count_keys(shown),
 					TALENTS.SYNC_WAIT_S,
 					_count_keys(talents.tiers),
-					points
+					points,
+					_tier_diff(talents.layout, talents.tiers, shown)
 				)
 			)
 		end

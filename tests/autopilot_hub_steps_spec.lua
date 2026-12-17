@@ -378,7 +378,12 @@ describe("autopilot", function()
 			{ 4, {}, "refuse", "view refused talent_d" },
 			{ 4, {}, "invalid", "view refused the selection" },
 			{ 4, {}, "save_error", "save failed (500)" },
-			{ 4, {}, "no_sync", "profile shows nodes=0 after 10 s, saved nodes=3 points=3" },
+			{
+				4,
+				{},
+				"no_sync",
+				"profile shows nodes=0 after 10 s, saved nodes=3 points=3; saved->shown d:1->0, a:1->0, c:1->0",
+			},
 		}) do
 			run_talents(case[1], case[2])
 			if case[3] then
@@ -400,6 +405,22 @@ describe("autopilot", function()
 		assert.is_true(
 			ap.quits == 1 and has_echo("autopilot: quitting (failed: talents needs stop_at=hub or hub_mission)"),
 			"talents outside the hub not refused"
+		)
+	end)
+
+	-- A profile that shows other selections than the save names each differing node in layout order:
+	-- another tier, a node it lacks and one the save did not take.
+	it("talents names the nodes the profile shows differently", function()
+		run_talents(4)
+		ap.sage.shown = { d = taken(), a = taken(2), b = taken() }
+		run_hub_visit()
+		run(20)
+		assert.is_true(
+			has_echo(
+				"autopilot: talents failed (profile shows nodes=3 after 10 s, saved nodes=3 points=3; "
+					.. "saved->shown a:1->2, b:0->1, c:1->0)"
+			),
+			"talents mismatch does not name the differing nodes"
 		)
 	end)
 

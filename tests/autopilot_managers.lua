@@ -433,7 +433,9 @@ return function(ap)
 					end
 					-- The synced profile unpacks the saved string into new selection tables
 					-- (talent_layout_parser.lua:58-113, profile_utils.lua:39-48).
-					if not ap.sage.no_sync then
+					if ap.sage.shown then
+						ap.sage.nodes = ap.sage.shown
+					elseif not ap.sage.no_sync then
 						ap.sage.nodes = {}
 						for name, selection in pairs(talent_info.node_tiers) do
 							ap.sage.nodes[name] = { tier = selection.tier, choice = selection.choice }
