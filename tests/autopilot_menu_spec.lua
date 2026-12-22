@@ -80,7 +80,7 @@ describe("autopilot", function()
 	end)
 
 	it("answers only the shown offline import popups in order", function()
-		local plan = "stop_at=main_menu\nimport_choices=import,keep"
+		local plan = "stop_at=main_menu\nimport_choices=import,import,keep"
 		rawset(_G, "FULLSOLO_OFFLINE", nil)
 		load(plan)
 		ap.views.main_menu_view = true
@@ -125,10 +125,14 @@ describe("autopilot", function()
 		run(3)
 		assert.is_true(table.concat(answers, ",") == "import" and ap.quits == 0, "operative popup answered twice")
 		popup.closing = false
+		popup.data.title_text_unlocalized = "Import Test's online look and loadout?"
+		run(2)
+		assert.is_true(table.concat(answers, ",") == "import,import" and ap.quits == 0, "build popup not answered once")
+		popup.closing = false
 		popup.data.title_text_unlocalized = "Import your account's online changes?"
 		run(2)
 		assert.is_true(
-			table.concat(answers, ",") == "import,keep"
+			table.concat(answers, ",") == "import,import,keep"
 				and has_echo("autopilot: quitting (offline import choices answered)"),
 			"account popup not declined after the operative was accepted"
 		)

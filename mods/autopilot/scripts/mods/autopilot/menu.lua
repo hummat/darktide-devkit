@@ -364,9 +364,9 @@ local function _answer_import()
 
 	local data = popup.data
 	local title, options = data.title_text_unlocalized, data.options
+	local offered = title and title:match("^Import .+'s online (.+)%?$")
 	if
-		not title
-		or not (title == "Import your account's online changes?" or title:match("^Import .+'s online progress%?$"))
+		not (offered == "changes" or offered == "progress" or offered == "look and loadout")
 		or not options
 		or #options ~= 2
 		or options[1].text ~= "Import"
