@@ -379,8 +379,10 @@ describe("autopilot", function()
 	-- missions=2 with after_end=hub: after the first mission the game returns to the hub by itself;
 	-- the run reports the mission and the operative there and starts the next mission from the hub
 	-- without the hub checks, and quits back in the hub after the second.
-	it("missions=2 with after_end=hub runs a second mission from the hub", function()
-		load("stop_at=hub_mission\nafter_end=hub\nmissions=2\nduration_s=30\nmission_end=complete\ntimeout_s=3000")
+	it("missions=2 with after_end=hub runs a second mission from the hub after hub_wait_s", function()
+		load(
+			"stop_at=hub_mission\nafter_end=hub\nmissions=2\nhub_wait_s=10\nduration_s=30\nmission_end=complete\ntimeout_s=3000"
+		)
 		ap.journey_ready = true
 		ap.blocked = {
 			omnissiah = "loc_narrative_unknown_lock_reason",
@@ -415,6 +417,11 @@ describe("autopilot", function()
 				has_echo(string.format("autopilot: mission %d of 2 ended (won)", mission)),
 				"mission " .. mission .. " not reported"
 			)
+			if mission == 1 then
+				run(6)
+				assert.is_true(ap.solo_play_starts == 1, "second mission started before hub_wait_s")
+				run(5)
+			end
 		end
 		assert.is_true(
 			count(ap.echoes, "autopilot: operative level=12 gear=2") >= 3

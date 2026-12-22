@@ -85,6 +85,7 @@ Usage: tools/autopilot.sh [options]
   --missions N           play N missions in one launch (default 1): after each return to the hub the
                          next SoloPlay mission starts from there. N above 1 needs --stop-at
                          hub_mission, --after-end hub and --mission-end complete or run_through
+  --hub-wait S           with --missions, wait S seconds (from 1) in the hub before each next mission
   --board-mission        start each hub mission from the hub's mission board instead of SoloPlay's
                          menu: open the board, select the first unlocked common mission of its page
                          and press the view's Play. Needs --stop-at hub_mission and FullSoloOffline,
@@ -209,6 +210,7 @@ contract_reroll=""
 create_operative=""
 import_choices=""
 missions=1
+hub_wait=""
 extra_keys=()
 mods=""
 pre_launch=""
@@ -226,7 +228,7 @@ while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--timeout | --stop-at | --duration | --mission-end | --after-end | --invulnerable | --select-archetype | \
 		--buy-offer | --buy-kind | --equip-bought | --craft | --buy-blessing | --talents | --claim-penances | --contracts | \
-		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --board-mission | --havoc-mission | \
+		--contract-reroll | --buy-cosmetic | --create-operative | --missions | --hub-wait | --board-mission | --havoc-mission | \
 		--board-circumstance | --soloplay-mode | --board-page | --board-category | --kill-enemies | --side-pickups | \
 		--board-campaign | --board-map | --horde-mission | --horde-first-wave | --horde-waves | --expedition-mission | \
 		--expedition-loot | --havoc-reward | --exchange-offers | --import-choices | --set) plan_options+=("$1") ;;&
@@ -255,6 +257,7 @@ while [[ $# -gt 0 ]]; do
 		shift 2
 		;;
 	--missions) missions="$2"; shift 2 ;;
+	--hub-wait) hub_wait="$2"; shift 2 ;;
 	--board-mission) board_mission=true; shift ;;
 	--havoc-mission) havoc_mission=true; shift ;;
 	--board-circumstance) board_circumstance=true; shift ;;
@@ -311,6 +314,7 @@ fi
 [[ -z "$select_archetype" || "$select_archetype" =~ ^($ARCHETYPES)(:[1-9][0-9]*)?$ ]] ||
 	die "--select-archetype takes ARCHETYPE or ARCHETYPE:K (${ARCHETYPES//|/, }; K from 1)"
 [[ "$missions" =~ ^[1-9][0-9]*$ ]] || die "--missions takes a number from 1"
+[[ -z "$hub_wait" || "$hub_wait" =~ ^[1-9][0-9]*$ ]] || die "--hub-wait takes whole seconds from 1"
 [[ "$missions" == 1 || "$mission_end" != lose ]] ||
 	die "--missions above 1 needs --mission-end complete or run_through; a lost mission ends the run"
 [[ "$missions" == 1 ||
@@ -569,6 +573,7 @@ else
 		[[ -z "$create_operative" ]] || printf 'create_operative=%s\n' "$create_operative"
 		[[ -z "$import_choices" ]] || printf 'import_choices=%s\n' "$import_choices"
 		printf 'missions=%s\n' "$missions"
+		[[ -z "$hub_wait" ]] || printf 'hub_wait_s=%s\n' "$hub_wait"
 		printf 'board_mission=%s\n' "$board_mission"
 		printf 'havoc_mission=%s\n' "$havoc_mission"
 		printf 'board_circumstance=%s\n' "$board_circumstance"

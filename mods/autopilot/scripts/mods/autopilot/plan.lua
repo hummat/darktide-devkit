@@ -30,6 +30,7 @@ local PLAN_KEYS = {
 	"contract_reroll",
 	"create_operative",
 	"missions",
+	"hub_wait_s",
 	"buy_cosmetic",
 	"board_mission",
 	"havoc_mission",
@@ -69,8 +70,8 @@ local ACCOUNT_KEYS = {
 	"havoc_reward",
 	"import_choices",
 }
--- Keys that take a whole number from 1; contract_reroll and horde_waves have no default and stay unset.
-local PLAN_COUNTS = { contract_reroll = true, missions = true, horde_waves = true }
+-- Keys that take a whole number from 1; all but missions have no default and stay unset.
+local PLAN_COUNTS = { contract_reroll = true, missions = true, horde_waves = true, hub_wait_s = true }
 -- A Mortis Trial plays one island (game_mode_survival.lua:129) of 12 waves (hordes_mode_settings.lua:6).
 local TRIAL_WAVES = 12
 -- Archetype names (archetype_settings.lua:3-22; archetypes.lua:6-22 names each archetype after its

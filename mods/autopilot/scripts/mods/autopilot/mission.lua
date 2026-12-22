@@ -30,6 +30,7 @@ local _mission_outcome -- the game mode's outcome once its end conditions were m
 local _main_menu_arrived
 -- after_end=hub: the main menu was seen on the way back, so the autopilot leaves no more.
 local _hub_return_menu_seen
+local _hub_return_t -- S.clock at the return to the hub; the next mission starts hub_wait_s later
 local _hub_return_reached -- after_end=hub: back in the hub; the state echo runs, then the quit
 local _run_through_t
 local _path_total
@@ -684,13 +685,15 @@ local function _return_to_hub()
 		elseif _mission_lost then
 			_quit("failed: mission lost")
 		elseif S.missions_ended < S.plan.missions then
-			_start_next_mission()
+			if S.clock - _hub_return_t >= (S.plan.hub_wait_s or 0) then
+				_start_next_mission()
+			end
 		else
 			_quit("returned to the hub")
 		end
 		return
 	elseif _game_mode_name() == "hub" and _local_player_unit() then
-		_hub_return_reached = true
+		_hub_return_reached, _hub_return_t = true, S.clock
 		_log("hub reached")
 		_cosmetic.log_weapons()
 		_log(
