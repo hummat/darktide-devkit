@@ -5,8 +5,11 @@ Shared Darktide dev tools for BetterBots (`../BetterBots`), Hadron's Blessing
 `README.md` lists each tool and its output; `docs/autopilot.md` is the runner's full reference.
 
 - Scope: DMF dump mods and the `autopilot` mod in `mods/`, offline readers and the autopilot runner
-  in `tools/`. Tools specific to one consumer stay in that consumer (FullSolo keeps
-  `FullSoloProbe`).
+  in `tools/`, and Lua files other mods ship a copy of in `lua/`. Tools specific to one consumer stay
+  in that consumer (FullSolo keeps `FullSoloProbe`).
+- After a change to `lua/log_report.lua`, copy it to
+  `../FullSolo/mods/FullSoloControl/scripts/mods/FullSoloControl/` and
+  `../BetterBots/scripts/mods/BetterBots/`; players get the copies.
 - Mods only observe. They read game state and write files; they never hook, patch or change game
   behavior. The exception is `autopilot`: with a plan file from `tools/autopilot.sh` it drives the
   menus, ends missions and quits the game. Without a plan file it does nothing.

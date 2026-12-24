@@ -12,6 +12,7 @@ Tools for [Warhammer 40,000: Darktide](https://store.steampowered.com/app/136121
 | `mods/weapon_dump` | Unique weapon template ids and display names from the cached item catalog. Commands `/weapon_dump`, `/weapon_diag`. | `<Darktide>/binaries/weapon_dump_output.json`, `weapon_dump_diag.txt` |
 | `tools/item_catalog.py` | The backend item catalog from Darktide's `http_cache.db`, without the game running. | JSON at `--out`, or stdout |
 | `mods/autopilot` with `tools/autopilot.sh` | One unattended game start: past the title screen, into a [SoloPlay](https://www.nexusmods.com/warhammer40kdarktide/mods/176) mission, to its end and out again. Linux with Steam only. | A summary on stdout, `autopilot:` lines in the console log |
+| `lua/log_report.lua` | A file to ship in your own mod: a chat command of yours copies the mod's errors and the last crash to the clipboard for a bug report. | The player's clipboard |
 | `tools/engine_check.py` | Every `scripts/...` module your Lua requires and every class member it hooks, checked against the decompiled source. | Errors on stdout, exit status 1 |
 
 Each mod's README documents its output fields.
@@ -47,6 +48,29 @@ tools/autopilot.sh --mods autopilot,SoloPlay,MyMod --stop-at main_menu --timeout
 ```
 
 It prints the autopilot's log lines and any cold-boot errors, and exits 1 when the run failed or hit its timeout. `DARKTIDE_DIR` and `DARKTIDE_LOG_DIR` override the game and log directories for a Steam library elsewhere. Your mod can follow the run through `get_mod("autopilot")`: `is_active()`, `plan_value(key)` for keys you pass with `--set KEY=VALUE`, and `mission_elapsed_s()`. The options that buy, craft, claim or create anything refuse to run unless [FullSolo](https://github.com/hummat/FullSolo)'s offline adapter has cut the game off from the live account. Every option, and what the runner does when the game hangs or crashes, is in [docs/autopilot.md](docs/autopilot.md).
+
+## Let players send you their log
+
+Darktide's console logs run to hundreds of kilobytes, and the game writes the newest lines minutes late. Copy `lua/log_report.lua` into your mod, and a chat command can hand the player a short report to paste:
+
+```lua
+local mod = get_mod("MyMod")
+local LogReport = mod:io_dofile("MyMod/scripts/mods/MyMod/log_report")
+local report = LogReport.new({
+	name = "MyMod",
+	tags = { "[MyMod]" },
+	versions = { "MyMod 1.0", "Darktide " .. tostring(APPLICATION_SETTINGS.game_version) },
+	state_path = "./../mods/MyMod/last_log",
+})
+report:watch(mod)
+
+mod:command("mymod_log", "Copy a log report", function()
+	local _, message = report:share()
+	mod:echo("%s", message)
+end)
+```
+
+The report holds the mod's lines that name a problem (error, warning, failed, denied and the like) and every crash or Lua error, from this session and the one before it. Ids and the Windows user name are removed. On Windows, `share` also opens the log folder, in case you need the whole file.
 
 ## Check your hooks after a game update
 

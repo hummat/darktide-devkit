@@ -1,5 +1,5 @@
-MOD_FILES := $(shell find mods -name '*.lua' -o -name '*.mod')
-LUA_FILES := $(shell find mods tests -name '*.lua')
+MOD_FILES := $(shell find mods lua -name '*.lua' -o -name '*.mod')
+LUA_FILES := $(shell find mods lua tests -name '*.lua')
 SH_FILES := tools/autopilot.sh
 LUACHECK ?= luacheck
 # busted on LuaJIT, the game's Lua: Arch's lua51-busted, else a busted on PATH (CI installs it for LuaJIT).
