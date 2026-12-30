@@ -99,6 +99,30 @@ The crash occurred in module ''.
 		)
 	end)
 
+	it("keeps a native crash whole, from its address to the end of the Lua stack", function()
+		-- As long as the longest crash seen in a real log: 7 crash, 24 callstack and 24 Lua stack lines.
+		local crash = { "10:00:04.000 <<Crash>>Access violation (0xc0000005)" }
+		for i = 1, 5 do
+			crash[#crash + 1] = "    crash detail " .. i
+		end
+		crash[#crash + 1] = "<</Crash>>"
+		crash[#crash + 1] = "<<Callstack>>"
+		for i = 1, 22 do
+			crash[#crash + 1] = ("0x00006ffffa3f0000:0x%016x "):format(i)
+		end
+		crash[#crash + 1] = "<</Callstack>>"
+		crash[#crash + 1] = "<<Lua Stack>>  [0] =[C]: in function get_occluded_points"
+		for i = 1, 22 do
+			crash[#crash + 1] = "  [" .. i .. "] @scripts/file.lua:" .. i
+		end
+		crash[#crash + 1] = "<</Lua Stack>>"
+		local text = table.concat(crash, "\n")
+
+		start("crashed.log", text .. "\n")
+		assert.is_true((start("running.log", RUNNING):share()))
+		assert.are.equal(text .. "\n", copied:match("Previous session:\n(.*)$"))
+	end)
+
 	it("opens the log folder on Windows but not under Proton, where the window would keep the game running", function()
 		local opened = {}
 		_G.Mods.lua.os = {
